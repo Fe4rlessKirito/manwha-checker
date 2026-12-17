@@ -104,7 +104,7 @@ Anyone on the internet can reach the URL, but every MCP call requires the Bearer
 | Traffic | 1 GB/day in+out | gateway + hourly Asura page + pinger ≈ a few MB/day |
 | Discord | 2 req/s, bursts to 300 | channel/hub edits are tiny; sync is serialized |
 | Outbound | ports 80/443 open to anywhere | Asura on 443 ✅ |
-| Tunnels | banned | not used — the pinger is plain HTTPS in |
+| Traffic relays | not allowed | not used — the pinger is plain HTTPS in |
 | Compiled binaries | blocked on free | none needed (pure Python deps) |
 | Public port | paid add-on | not used — web address covers MCP |
 
@@ -115,4 +115,4 @@ Move the same bot to FadeHost **Starter ($3/mo)**: 1 GB RAM, 1 vCPU, web address
 ## Alternatives if FadeHost changes its rules
 
 - Oracle Cloud Always Free VM + `deploy/mangarecap-discord.service` + Caddy/Tailscale (public port, $0 with card).
-- GCP e2-micro free VM + Cloudflare Tunnel named tunnel (skip paid IPv4, $0 with card).
+- GCP e2-micro free VM with an IPv6 address or a reverse-proxy service (skip paid IPv4, $0 with card).

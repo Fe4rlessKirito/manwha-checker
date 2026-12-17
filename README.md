@@ -206,7 +206,7 @@ See **[deploy/DEPLOY.md](deploy/DEPLOY.md)**. Short version:
 
 - **Best free + remote MCP:** Oracle Cloud Always Free VM (or Google Cloud e2-micro free tier) + `deploy/mangarecap-discord.service` (systemd) + optional Caddy for TLS.
 - **Fly.io:** `fly.toml` + volume included (no free tier for new orgs; tiny machine is a couple $/mo).
-- **Free Discord-bot panels** (bot-hosting.net, Wispbyte, Quob, FPS.ms, FadeHost, …): free 24/7, enough RAM, but normally no inbound port — bot works, remote MCP needs a Cloudflare Tunnel (`cloudflared tunnel --url http://localhost:8000`).
+- **Free Discord-bot panels** (bot-hosting.net, Wispbyte, Quob, FPS.ms, FadeHost, …): free 24/7, enough RAM, but normally no inbound port — bot only.
   - **FadeHost** in detail: [deploy/FADEHOST.md](deploy/FADEHOST.md). Free = bot 24/7 + a web address that sleeps when idle (so remote MCP on free needs a keep-alive pinger on `/health` or the $3 Starter plan). Root `main.py` and `PORT` env support are included for it.
 - Render/Railway/Koyeb free tiers sleep or run on credits — not suitable for an always-on gateway.
 

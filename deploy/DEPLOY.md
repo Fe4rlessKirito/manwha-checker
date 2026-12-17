@@ -14,10 +14,10 @@ So the host must stay online 24/7 and, for *remote* agents, expose one HTTPS por
 | **Oracle Cloud Always Free VM** (Ampere A1 ARM or AMD micro) | free forever (card for signup) | yes | yes, public IP | **best for bot + remote MCP** |
 | **Google Cloud e2-micro free tier** (us-central1 / us-west1 / us-east1) | free tier | yes | yes, public IP | good alternative |
 | **Fly.io** | no free tier for new orgs (a tiny `shared-cpu-1x` 256MB machine is a couple $/mo + ~$0.15/mo for a 1GB volume) | yes | yes, HTTPS built in | easiest; `fly.toml` included |
-| Free Discord-bot panels (bot-hosting.net, Wispbyte, Quob, FPS.ms, FadeHost, Pella, …) | free, no card | yes (some want a panel login every 14 days) | usually **no** inbound ports | fine for the bot; MCP needs a tunnel |
+| Free Discord-bot panels (bot-hosting.net, Wispbyte, Quob, FPS.ms, FadeHost, Pella, …) | free, no card | yes (some want a panel login every 14 days) | usually **no** inbound ports | fine for the bot; see FadeHost doc for MCP |
 | Render / Railway / Koyeb free tiers | trial credits / sleep | no (spin down) | partial | not for an always-on gateway bot |
 
-**Recommendation:** run the whole thing on a tiny always-free VM (Oracle or GCP). If you use a free bot panel instead, keep the bot there and expose the MCP with a Cloudflare Tunnel (last section).
+**Recommendation:** run the whole thing on a tiny always-free VM (Oracle or GCP). On **FadeHost** free, the included web address + a keep-alive pinger on `/health` exposes the MCP at no cost — full steps in [FADEHOST.md](FADEHOST.md).
 
 ---
 
@@ -78,17 +78,14 @@ fly logs
 
 ---
 
-## Option C — Free Discord bot panel (bot only) + Cloudflare Tunnel for MCP
+## Option C — Free Discord bot panel (bot only)
 
 Panels like **bot-hosting.net**, **Wispbyte**, **Quob**, **FPS.ms**, **FadeHost** give free 24/7 containers (128–512 MB RAM is enough for this app; idle RAM is ~70–120 MB). Typical setup:
 
 1. Push this project to a GitHub repo (`.env` is gitignored — never commit it).
-2. On the panel: create a Python bot, link/upload the repo, start command `python -m app`, add environment variables from `.env.example`.
-3. Most panels do **not** expose a public HTTP port. To reach the MCP endpoint remotely, run a Cloudflare Tunnel next to the bot:
-   - Quick tunnel (random URL, no domain): `cloudflared tunnel --url http://localhost:8000` → use the printed `https://<random>.trycloudflare.com/mcp`.
-   - Stable tunnel: create a named tunnel in the Cloudflare dashboard, route `mcp.yourdomain.com` → `http://localhost:8000`.
-   - This only works if the panel lets you run an extra binary/process. If it doesn't, use Option A/B for the MCP half, or run the MCP locally on your PC behind the tunnel (agents reach the tunnel URL; the bot inside the panel and the MCP share nothing then — so run everything on the VM/tunnel side instead).
-4. Panel-only mode: set `MCP_HOST=127.0.0.1` and ignore the MCP endpoint; the bot and chapter checker still work.
+2. On the panel: create a Python bot, link/upload the repo, start command `python -m app` (FadeHost auto-detects root `main.py`), add environment variables from `.env.example`.
+3. Most panels do **not** expose a public HTTP port. Panel-only mode: set `MCP_HOST=127.0.0.1` and ignore the MCP endpoint; the bot and chapter checker still work.
+4. **FadeHost** is the exception: its free web address can serve the MCP — see [FADEHOST.md](FADEHOST.md) for the web-address + keep-alive setup.
 
 > Note: panels that skip running while you're logged out or require "keep online" clicks (e.g. Enzonic free) are not truly 24/7. Check the panel's terms.
 
