@@ -16,7 +16,7 @@ bot / MCP. The bot is a separate hosted service; you talk to it only through its
 | MCP URL | `https://manwha-checker.fadehost.app/mcp` (Streamable HTTP, stateless) |
 | Auth | `Authorization: Bearer <MCP_TOKEN>` on every MCP call |
 | Health | `GET https://manwha-checker.fadehost.app/health` → `{"status":"ok","bot_ready":true}` (no auth) |
-| Token location | `MCP_TOKEN` in the environment / the bot project's local `.env` — never hardcode it in repo files or commit it |
+| Token location | `MCP_TOKEN` — provided by the creator / read from the environment variable in your agent environment. Never hardcode it in files or commit it |
 | Tool count | 16 (`list_sources()` gives chapter adapters) |
 
 Client entry (Claude Desktop / Cursor / Codex-style remote MCP):
@@ -34,8 +34,8 @@ Client entry (Claude Desktop / Cursor / Codex-style remote MCP):
 ```
 
 If `initialize` returns **401**, the token is wrong/missing (check `MCP_TOKEN`). If `/health` is not
-200, the hosted app is down or asleep — tell the creator; do not try to run the bot from this
-workspace while it is hosted (two instances would fight over the same channels).
+200, the hosted app is down or asleep — tell the creator and wait; you cannot start or restart it
+from here.
 
 ## Server layout (what the bot maintains)
 
@@ -54,7 +54,7 @@ workspace while it is hosted (two instances would fight over the same channels).
 - Hub and directory changes are **silent edits**. The only new bot messages are alerts:
   **new-chapter alert** (plain embed) and **new-video alert** (embed; pings the optional
   `ANNOUNCE_ROLE_ID` role if configured — never `@everyone`).
-- State lives in the bot's SQLite on the host; you never touch it directly.
+- State is kept by the hosted bot; you reach it only through the MCP tools.
 
 `series` arguments accept the series id (slug), title, or alias (case-insensitive, substring
 fallback). Tool errors come back as MCP errors with the real message — read them and fix the input.
@@ -94,8 +94,8 @@ fallback). Tool errors come back as MCP errors with the real message — read th
 - **Don't set or clear banners unprompted**, and don't spam `post_embed`: hub/directory are the
   living documents and stay silent.
 - **Confirm before `delete_series`.** It removes the Discord channel and thread.
-- Never put the GitHub bot token or `MCP_TOKEN` into files in this repo or chat logs; keep secrets
-  in the bot host's Environment table / local `.env` only.
+- Never write `MCP_TOKEN` (or the Discord bot token) into files, commits or chat logs; use only the
+  environment variable the creator set up for you.
 - After any mutation, verify with `get_series(series)` (or `get_status()`): the hub is one message
   edited in place, channel read-only for @everyone, `chat` thread present.
 
@@ -165,21 +165,15 @@ set_banner(series="<series>", banner_panels=["https://.../p1.jpg", "https://.../
 set_banner(series="<series>")                                          # clear
 ```
 
-## Infra facts (only if the creator asks about hosting/ops)
+## Hosted service facts (only if the creator asks about hosting/ops)
 
-- Bot repo: `C:\Users\marko\Downloads\Questions\mangarecap-discord` → GitHub
-  `Fe4rlessKirito/manwha-checker` (private-ish; keep secrets out).
-- Hosted on FadeHost free plan (1 bot, 256 MB, 0.25 vCPU, 3 GB `/data`, 1 GB traffic/day); SQLite at
-  `/data/bot.db`; Python 3.13; start `python main.py`; env: `DISCORD_TOKEN`, `DISCORD_GUILD_ID`,
-  `MCP_TOKEN`, `DB_PATH=/data/bot.db`, `MCP_HOST=0.0.0.0`, `CHECK_INTERVAL_MINUTES=60`,
-  optional `ANNOUNCE_ROLE_ID`, `ACCESS_ROLE_ID`, `READ_ONLY_CHANNELS=1`. **No `MCP_PORT`** (the app
-  reads FadeHost's injected `PORT`, 8080).
-- FadeHost's free web address sleeps when idle, so a keep-alive pinger hits
-  `https://manwha-checker.fadehost.app/health` every 5 min (cron-job.org; sleep window 12 h in
-  FadeHost → Settings → Web address). If `/health` 500s "app not answering": check `MCP_HOST=0.0.0.0`,
-  the web address port (8080), and that the app is running/redeployed.
-- Background chapter check runs every `CHECK_INTERVAL_MINUTES` (default 60) for every series with a
-  `source_url`.
-- Local verification scripts live in the bot repo `scripts/` (`mcp_live_test.py --url ... --token ...`,
-  `smoke_test.py`, `service_flow_test.py`, `mcp_http_test.py`; run only when the hosted instance is
-  offline or use `--url` to test the remote MCP without starting a local bot).
+- The bot + MCP server run as one hosted app at `https://manwha-checker.fadehost.app` (FadeHost free
+  plan: 256 MB RAM, 0.25 vCPU, 3 GB disk, 1 GB traffic/day; Python 3.13; state in a SQLite file on
+  the host's persistent storage; the app listens on FadeHost's port 8080).
+- The free web address sleeps when idle, so an external keep-alive pinger GETs
+  `https://manwha-checker.fadehost.app/health` every 5 minutes (12 h sleep window in FadeHost).
+- Background chapter check runs every 60 minutes for every series that has a `source_url`; the
+  `check_latest_chapters` tool runs the same check on demand.
+- You cannot read the host's logs, env table or files from here — only the MCP tools and `/health`
+  are available. If `/health` is not 200 (`{"status":"ok","bot_ready":true}`) or tool calls fail
+  with connection errors, report it to the creator instead of retrying in a loop.
