@@ -158,7 +158,7 @@ async def main() -> None:
         assert "Recapping" in archive.sent[-1].embed.to_dict()["description"]
         assert len(announcements.sent) == 1
         ann = announcements.sent[0].embed.to_dict()
-        assert ann["title"] == "Now in production: Solo Leveling" and "tester" in ann["description"]
+        assert ann["title"] == "Now in production: Solo Leveling" and "peak" in ann["description"]
         await service.set_suggestion_status("Solo Leveling", "Recapping")
         assert len(announcements.sent) == 1, "production update must post once"
         only = await service.list_suggestions(status="Recapping")

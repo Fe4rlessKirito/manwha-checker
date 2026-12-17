@@ -1054,8 +1054,6 @@ class BotService:
             bits.append(SUGGESTION_SITE_LABELS.get((s["site"] or "other").casefold(), "Other link"))
             if s.get("kind"):
                 bits.append(s["kind"])
-            if s.get("suggested_by"):
-                bits.append(f"by {s['suggested_by']}")
             if s.get("created_at"):
                 bits.append(str(s["created_at"])[:10])
             lines.append("• " + " · ".join(bits))
@@ -1239,11 +1237,12 @@ class BotService:
             series = self.repo.find_series(row["title"])
             if series is not None and series.get("channel_id"):
                 channel_link = embeds.series_channel_url(self.settings.guild_id, series.get("channel_id")) or ""
-            desc = f"Suggested by **{row.get('author_name') or 'the community'}**"
+            desc_parts: list[str] = []
             if row.get("note"):
-                desc += f"\n{embeds.clip(row['note'], 500)}"
+                desc_parts.append(embeds.clip(row["note"], 500))
             if channel_link:
-                desc += f"\n\n▶ [Series channel]({channel_link})"
+                desc_parts.append(f"▶ [Series channel]({channel_link})")
+            desc = "\n\n".join(desc_parts) or f"**{row['title']}** is now in production for a future recap."
             embed = embeds.build(
                 f"Now in production: {row['title']}",
                 desc,
