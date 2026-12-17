@@ -18,9 +18,6 @@ from .sources import SOURCES, get_source, list_sources, resolve_source_name
 
 log = logging.getLogger("mangarecap.service")
 
-# invisible spacer line (non-breaking spaces) that forces Discord embeds to render at max width
-WIDTH_PAD = "\u00a0" * 120
-
 COLOR_MAP = {
     "brand": embeds.BRAND,
     "info": embeds.INFO,
@@ -439,63 +436,116 @@ class BotService:
         footer = f"MangaRecap · directory · {len(series_list)} series · synced {now_iso()}"
         return embeds.build("Series Directory", desc, color=embeds.BRAND, footer=footer)
 
-    def _hub_embeds(self, s: dict[str, Any], banner_path: Path | None = None) -> list[discord.Embed]:
-        """Hub layout (one message, up to 10 stacked embeds):
-        [banner image] -> info (title, Total chapters, Covered chapters) -> one embed per video
-        (title = hyperlink, big thumbnail image, chapters covered).
+    def _hub_view(self, s: dict[str, Any], banner_path: Path | None = None) -> discord.ui.LayoutView:
+        """Hub message as a Components V2 container (one uniform-width block):
 
-        WIDTH_PAD (a line of non-breaking spaces) keeps every embed at Discord's max embed width
-        so the banner, info block and video cards all render at the same width.
+        [BANNER media gallery] -> title + description + TOTAL CHAPTERS + COVERED CHAPTERS
+        -> for each video (upload order): title hyperlink + chapters covered, then a large thumbnail gallery.
         """
-        out: list[discord.Embed] = []
-        src = s.get("source_url") or None
-
-        # nb: no `url` on the banner embed - Discord hides/merges embeds that share the same URL
-        # (it would swallow the info embed, which carries the source link).
-        if banner_path is not None:
-            banner = discord.Embed(description=WIDTH_PAD, color=embeds.BRAND)
-            banner.set_image(url="attachment://banner.png")
-            out.append(banner)
-        elif s.get("banner_url"):
-            banner = discord.Embed(description=WIDTH_PAD, color=embeds.BRAND)
-            banner.set_image(url=s["banner_url"])
-            out.append(banner)
-
         yt = self.repo.list_youtube(s["id"])
         # hub shows videos in upload order: first added on top (_seq = insertion order tiebreaker)
         yt = sorted(yt, key=lambda y: (y.get("added_at") or "", y.get("_seq") or 0))
         total = self.repo.count_chapters(s["id"])
-        info = embeds.build(
-            s["title"],
-            (s.get("description") or "") + "\n" + WIDTH_PAD,
-            url=src,
-            color=embeds.BRAND,
-            fields=[
-                embeds.field("Total chapters", str(total) if total else "—", inline=False),
-                embeds.field("Covered chapters", covered_summary(yt, total), inline=False),
-            ],
-            footer="MangaRecap · hub · pinned",
-        )
-        out.append(info)
 
-        max_videos = max(0, 10 - len(out))
-        videos = yt[:max_videos]
+        container = discord.ui.Container(accent_colour=discord.Colour(embeds.BRAND))
+
+        if banner_path is not None:
+            container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://banner.png")))
+        elif s.get("banner_url"):
+            container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(s["banner_url"])))
+
+        src = s.get("source_url")
+        title_md = f"# [{s['title']}]({src})" if src else f"# {s['title']}"
+        text = title_md
+        if s.get("description"):
+            text += f"\n{s['description']}"
+        text += (
+            "\n\n**TOTAL CHAPTERS**\n"
+            + (str(total) if total else "—")
+            + "\n\n**COVERED CHAPTERS**\n"
+            + covered_summary(yt, total)
+        )
+        container.add_item(discord.ui.TextDisplay(embeds.clip(text, 3900)))
+
+        videos = yt[:8]
         for y in videos:
-            v = embeds.build(
-                y.get("title") or y["video_url"],
-                WIDTH_PAD,
-                url=y["video_url"],
-                color=embeds.YOUTUBE,
-                fields=[embeds.field("Chapters covered", y.get("chapters_covered") or "—", inline=False)],
-            )
             thumb = y.get("thumbnail_url") or youtube_thumbnail(y.get("video_url") or "")
+            container.add_item(discord.ui.Separator())
+            vtitle = y.get("title") or y["video_url"]
+            md = f"## [{vtitle}]({y['video_url']})\n**Chapters covered:** {y.get('chapters_covered') or '—'}"
+            container.add_item(discord.ui.TextDisplay(embeds.clip(md, 1500)))
             if thumb:
-                v.set_image(url=thumb)
-            out.append(v)
+                container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(thumb)))
         hidden = len(yt) - len(videos)
         if hidden > 0:
-            info.add_field(name="More videos", value=embeds.clip(f"+{hidden} more on YouTube", 1024), inline=False)
-        return out
+            container.add_item(discord.ui.TextDisplay(embeds.clip(f"*+{hidden} more video(s) on YouTube*", 500)))
+
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(container)
+        return view
+
+    async def _upsert_view_message(
+        self,
+        channel: discord.TextChannel,
+        config_key: str,
+        view: discord.ui.LayoutView,
+        files: list[discord.File] | None = None,
+    ) -> discord.Message:
+        """Replace-by-repost for a Components V2 message: delete stale hub message(s), send + pin the fresh view."""
+        stale: list[discord.Message] = []
+        seen: set[int] = set()
+        mid = self.repo.get_config(config_key)
+        if mid:
+            try:
+                old = await channel.fetch_message(int(mid))
+                stale.append(old)
+                seen.add(old.id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                pass
+
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+        candidates: list[discord.Message] = []
+        try:
+            candidates.extend(await channel.pins())
+        except Exception:
+            pass
+        try:
+            async for m in channel.history(limit=50):
+                candidates.append(m)
+        except Exception:
+            pass
+        for m in candidates:
+            if m.id in seen or getattr(m, "embeds", None):
+                continue
+            if bot_id is not None and getattr(getattr(m, "author", None), "id", None) != bot_id:
+                continue
+            if getattr(m, "components", None):
+                stale.append(m)
+                seen.add(m.id)
+
+        for old in stale:
+            try:
+                await old.delete()
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                log.warning("Could not delete stale hub message %s in #%s", old.id, channel.name)
+
+        if files:
+            msg = await channel.send(view=view, files=files)
+        else:
+            msg = await channel.send(view=view)
+        try:
+            await msg.pin(reason="MangaRecap hub")
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            log.warning("Could not pin hub %s in #%s: %s", msg.id, channel.name, exc)
+        else:
+            try:
+                async for m in channel.history(limit=5):
+                    if m.type == discord.MessageType.pins_add:
+                        await m.delete()
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+        self.repo.set_config(config_key, str(msg.id))
+        return msg
 
     async def _refresh_hub_locked(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_series_channel(s, category)
@@ -508,9 +558,9 @@ class BotService:
             except Exception:
                 log.exception("Could not compose banner for %s; falling back to banner_url/none", s["id"])
                 banner_path = None
-        embeds_list = self._hub_embeds(s, banner_path)
+        view = self._hub_view(s, banner_path)
         files = [discord.File(banner_path, filename="banner.png")] if banner_path is not None else None
-        await self._upsert_message(ch, f"hub_message_id:{s['id']}", embeds_list, " · hub · ", files=files)
+        await self._upsert_view_message(ch, f"hub_message_id:{s['id']}", view, files=files)
         return ch
 
     async def _refresh_directory_locked(self, category: discord.CategoryChannel) -> discord.TextChannel:

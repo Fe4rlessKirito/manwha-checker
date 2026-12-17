@@ -178,11 +178,11 @@ Use the matching Hakuneko connector in `third_party/hakuneko/src/web/mjs/connect
 
 For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). The category, directory and series channels are **read-only for @everyone** (`READ_ONLY_CHANNELS=1`, default): everyone can view them but only the bot — plus any role id in `ACCESS_ROLE_ID` — can post. Each series channel gets one public thread named **`chat`** (kept unarchived on sync) where everyone who can view the channel can talk about the series. Inside the channel:
 
-- **Pinned hub message** — one message, stacked embeds (max 10):
-  1. **Banner** embed — the series `banner_url` image, or a 1280×320 PNG composed by the bot from `banner_panels` (attached as `attachment://banner.png`). Skipped if no banner is set.
-  2. **Info** embed — `TITLE` (links to the source), description, **Total chapters** (recorded chapter count), **Covered chapters** (union of every video's `chapters_covered` parsed into count + ranges, e.g. `41 of 42 chapters covered · 1–41`).
-  3. **Video cards** (one embed each, as many as fit in the 10-embed message): title hyperlinked to the video URL, thumbnail (auto `i.ytimg.com/vi/<id>/hqdefault.jpg` for YouTube links unless `thumbnail_url` is set), field **Chapters covered**. Overflow shows `+N more on YouTube`.
-  The hub is **reposted** on every change: the old copy (and any duplicate with the same footer marker) is deleted, the fresh message is sent and pinned, and Discord's "pinned a message" system notice is deleted too.
+- **Pinned hub message** — one **Components V2 container** (uniform width, no ragged embeds), top to bottom:
+  1. **Banner** media gallery — the series `banner_url` image, or a 1280×800 PNG composed by the bot from `banner_panels` (attached as `attachment://banner.png`). Full container width; skipped if no banner is set.
+  2. **Title** heading (links to the source) + description, then **TOTAL CHAPTERS** (recorded chapter count) and **COVERED CHAPTERS** (deduplicated count parsed from every video's `chapters_covered`, e.g. `41 of 42 chapters covered`).
+  3. **Video cards**, in upload order (first added on top): separator, `##` title hyperlinked to the video URL + **Chapters covered**, then the thumbnail as a full-width media gallery (auto `i.ytimg.com/vi/<id>/hqdefault.jpg` for YouTube links unless `thumbnail_url` is set). Overflow shows `+N more video(s) on YouTube` (8 videos max per hub).
+  The hub is **reposted** on every change: the old copy (and any duplicate Components V2 message) is deleted, the fresh message is sent and pinned, and Discord's "pinned a message" system notice is deleted too.
 - **Chapter alert embeds** when new chapters are found.
 - **YouTube alert embeds** when a link is added.
 - Anything agents post via `post_embed`.
