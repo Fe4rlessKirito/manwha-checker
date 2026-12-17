@@ -240,6 +240,14 @@ class BotService:
             await msg.pin(reason="MangaRecap pinned embed")
         except (discord.Forbidden, discord.HTTPException) as exc:
             log.warning("Could not pin message %s in #%s: %s", msg.id, channel.name, exc)
+        else:
+            # Discord posts a "pinned a message" system notice; remove it so the channel stays embeds-only.
+            try:
+                async for m in channel.history(limit=5):
+                    if m.type == discord.MessageType.pinned_message:
+                        await m.delete()
+            except (discord.Forbidden, discord.HTTPException):
+                pass
         self.repo.set_config(config_key, str(msg.id))
         return msg
 

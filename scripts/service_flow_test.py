@@ -32,6 +32,7 @@ class FakeMessage:
         self.edits = []
         self.pinned = False
         self.deleted = False
+        self.type = None
 
     async def edit(self, embed=None):
         self.embed = embed
