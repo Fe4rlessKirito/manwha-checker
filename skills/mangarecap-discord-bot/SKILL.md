@@ -17,7 +17,8 @@ bot / MCP. The bot is a separate hosted service; you talk to it only through its
 | Auth | `Authorization: Bearer <MCP_TOKEN>` on every MCP call |
 | Health | `GET https://manwha-checker.fadehost.app/health` → `{"status":"ok","bot_ready":true}` (no auth) |
 | Token location | `MCP_TOKEN` — provided by the creator / read from the environment variable in your agent environment. Never hardcode it in files or commit it |
-| Tool count | 16 (`list_sources()` gives chapter adapters) |
+| Tool count | 16 (`list_sources()` gives the available chapter adapters) |
+| Chapter sources | `asura` = asurascans.com ? `wordpress_madara` = mangasushi.org + other Madara sites (aliases `mangasushi`, `madara`) ? `weebcentral` = weebcentral.com ? `wordpress_mangastream` = generic Mangastream theme |
 
 Client entry (Claude Desktop / Cursor / Codex-style remote MCP):
 
@@ -63,7 +64,7 @@ fallback). Tool errors come back as MCP errors with the real message — read th
 
 | Pipeline event | Tool call | Notes |
 |---|---|---|
-| New series enters the pipeline | `create_series(title, slug?, description, source_site, source_url, cover_url?, banner_url?, banner_panels?, aliases?)` | Creates the channel + hub + directory entry. `source_site="asura"` for `asurascans.com` comics; `source_url` is the series page. `cover_url` = cover image URL. |
+| New series enters the pipeline | `create_series(title, slug?, description, source_site, source_url, cover_url?, banner_url?, banner_panels?, aliases?)` | Creates the channel + hub + directory entry. `source_site` is one of `asura` (asurascans.com), `wordpress_madara`/`mangasushi` (mangasushi.org), `weebcentral` (weebcentral.com), `wordpress_mangastream` (generic); or omit it and it is inferred from `source_url`. `source_url` is the series page. `cover_url` = cover image URL. |
 | Series metadata/synopsis/source changed | `update_series(series, ...)` | Same optional fields; hub + directory refresh. |
 | First chapter check for a series | `check_latest_chapters(series=...)` | **Silent baseline** (records all current chapters, announces nothing). Run once right after `create_series`. |
 | Pipeline imported/checked chapters, or creator asks for latest | `check_latest_chapters(series=...)` (or no argument = all series) | New chapters since last check post one alert embed with links; repeated calls are safe & idempotent (no re-announce). |
@@ -148,8 +149,8 @@ list_chapters(series="Regressor", limit=5)                # inspect what the bot
 create_series(
   title="<Series Title>",
   description="<short synopsis>",
-  source_site="asura",
-  source_url="https://asurascans.com/comics/<slug>",
+  source_site="asura",                                   # or "mangasushi" / "wordpress_madara" / "weebcentral"
+  source_url="https://asurascans.com/comics/<slug>",     # e.g. https://mangasushi.org/manga/<slug>/ or https://weebcentral.com/series/<id>/<slug>
   cover_url="<cover image URL>",
   banner_panels=["<panel1>", "<panel2>", "<panel3>"],      # or banner_url="<finished banner>"
   aliases=["<short alias>"]
