@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 log = logging.getLogger("mangarecap.banner")
 
 BANNER_W = 1280
-BANNER_H = 512
+BANNER_H = 800
 MAX_PANELS = 6
 PAD_COLOR = (19, 17, 26)
 

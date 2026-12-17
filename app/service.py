@@ -18,6 +18,9 @@ from .sources import SOURCES, get_source, list_sources, resolve_source_name
 
 log = logging.getLogger("mangarecap.service")
 
+# invisible spacer line (non-breaking spaces) that forces Discord embeds to render at max width
+WIDTH_PAD = "\u00a0" * 120
+
 COLOR_MAP = {
     "brand": embeds.BRAND,
     "info": embeds.INFO,
@@ -105,7 +108,7 @@ def youtube_thumbnail(video_url: str) -> str:
 
 
 def covered_summary(links: list[dict[str, Any]], total: int) -> str:
-    """Combine every video's chapters_covered text into a count + compressed ranges."""
+    """Combine every video's chapters_covered text into one deduplicated count."""
     covered: set[int] = set()
     texts: list[str] = []
     for y in links:
@@ -123,22 +126,9 @@ def covered_summary(links: list[dict[str, Any]], total: int) -> str:
             if n <= 5000:
                 covered.add(n)
     if covered:
-        nums = sorted(covered)
-        ranges: list[str] = []
-        start = prev = nums[0]
-        for n in nums[1:]:
-            if n == prev + 1:
-                prev = n
-                continue
-            ranges.append(str(start) if start == prev else f"{start}–{prev}")
-            start = prev = n
-        ranges.append(str(start) if start == prev else f"{start}–{prev}")
-        range_text = ", ".join(ranges)
         if total:
-            head = f"**{len(covered)}** of **{total}** chapters covered"
-        else:
-            head = f"**{len(covered)}** chapter(s) covered"
-        return embeds.clip(head + f"\n{range_text}", 1024)
+            return f"**{len(covered)}** of **{total}** chapters covered"
+        return f"**{len(covered)}** chapter(s) covered"
     if texts:
         return embeds.clip("; ".join(texts), 1024)
     return "—"
@@ -452,18 +442,22 @@ class BotService:
     def _hub_embeds(self, s: dict[str, Any], banner_path: Path | None = None) -> list[discord.Embed]:
         """Hub layout (one message, up to 10 stacked embeds):
         [banner image] -> info (title, Total chapters, Covered chapters) -> one embed per video
-        (title = hyperlink, thumbnail, chapters covered)."""
+        (title = hyperlink, big thumbnail image, chapters covered).
+
+        WIDTH_PAD (a line of non-breaking spaces) keeps every embed at Discord's max embed width
+        so the banner, info block and video cards all render at the same width.
+        """
         out: list[discord.Embed] = []
         src = s.get("source_url") or None
 
         # nb: no `url` on the banner embed - Discord hides/merges embeds that share the same URL
         # (it would swallow the info embed, which carries the source link).
         if banner_path is not None:
-            banner = discord.Embed(color=embeds.BRAND)
+            banner = discord.Embed(description=WIDTH_PAD, color=embeds.BRAND)
             banner.set_image(url="attachment://banner.png")
             out.append(banner)
         elif s.get("banner_url"):
-            banner = discord.Embed(color=embeds.BRAND)
+            banner = discord.Embed(description=WIDTH_PAD, color=embeds.BRAND)
             banner.set_image(url=s["banner_url"])
             out.append(banner)
 
@@ -473,7 +467,7 @@ class BotService:
         total = self.repo.count_chapters(s["id"])
         info = embeds.build(
             s["title"],
-            s.get("description") or "",
+            (s.get("description") or "") + "\n" + WIDTH_PAD,
             url=src,
             color=embeds.BRAND,
             fields=[
@@ -489,14 +483,14 @@ class BotService:
         for y in videos:
             v = embeds.build(
                 y.get("title") or y["video_url"],
-                "",
+                WIDTH_PAD,
                 url=y["video_url"],
                 color=embeds.YOUTUBE,
                 fields=[embeds.field("Chapters covered", y.get("chapters_covered") or "—", inline=False)],
             )
             thumb = y.get("thumbnail_url") or youtube_thumbnail(y.get("video_url") or "")
             if thumb:
-                v.set_thumbnail(url=thumb)
+                v.set_image(url=thumb)
             out.append(v)
         hidden = len(yt) - len(videos)
         if hidden > 0:
@@ -645,7 +639,7 @@ class BotService:
         banner_url: str | None = None,
         banner_panels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Set/clear the hub banner. Panel URLs are composed into one 1280x512 image; banner_url is used as-is."""
+        """Set/clear the hub banner. Panel URLs are composed into one 1280x800 image; banner_url is used as-is."""
         s = self._resolve(series)
         if banner_url is None and banner_panels is None:
             fields: dict[str, Any] = {"banner_url": "", "banner_panels": []}

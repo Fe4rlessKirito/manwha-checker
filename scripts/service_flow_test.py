@@ -193,8 +193,8 @@ async def main() -> None:
                 d for d in dicts
                 if "· hub ·" in ((d.get("footer") or {}).get("text") or "")
             )
-            videos = [d for d in dicts if d.get("url") and d is not info and "thumbnail" in d]
-            banner = next((d for d in dicts if d.get("image")), None)
+            videos = [d for d in dicts if d.get("url") and d is not info and "image" in d]
+            banner = next((d for d in dicts if d.get("image") and "url" not in d), None)
             return banner, info, videos
 
         banner, info, videos = hub_parts(ch.sent[0])
@@ -248,13 +248,17 @@ async def main() -> None:
         assert info["url"] == SERIES_URL
         assert len(hub_msg_obj.embeds) == 3, "banner + info + one video card"
         covered = info["fields"][1]["value"]
-        assert "41" in covered and "1–41" in covered, covered
+        assert covered == "**41** of **42** chapters covered", covered
         assert len(videos) == 1
         v = videos[0]
         assert v["title"] == "A Regressor's Tale of Cultivation — Full Recap"
         assert v["url"] == "https://youtu.be/abc123XYZ"
-        assert v["thumbnail"]["url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
+        assert v["image"]["url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
         assert v["fields"][0]["name"] == "Chapters covered" and v["fields"][0]["value"] == "Chapters 1–41"
+        # every hub embed carries the width pad so all render at the same (max) embed width
+        for e in hub_msg_obj.embeds:
+            d = e.to_dict()
+            assert "\u00a0" in (d.get("description") or ""), "embed missing width pad"
 
         # 3a. a second, earlier-added video stays above the later one (upload order)
         await service.add_youtube_link(
@@ -279,7 +283,10 @@ async def main() -> None:
         banner_dir = settings.db_path.parent / "banners"
         pngs = list(banner_dir.glob("*.png"))
         assert len(pngs) == 1 and pngs[0].stat().st_size > 1000
-        print("banner composition from panels: OK", pngs[0].name)
+        from PIL import Image
+
+        assert Image.open(pngs[0]).size == (1280, 800)
+        print("banner composition from panels: OK", pngs[0].name, "1280x800")
         await service.set_banner("Regressor", banner_url="https://example.com/banner.png")
 
         # 4. update + list + remove
