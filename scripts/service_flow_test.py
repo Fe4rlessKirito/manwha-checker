@@ -218,7 +218,7 @@ async def main() -> None:
         texts, media = view_parts(hub_msg0.view)
         assert media == ["https://example.com/banner.png"], media
         assert "# [A Regressor's Tale of Cultivation]" in texts
-        assert "**Total Chapters:** —" in texts and "**Covered Chapters:** —" in texts
+        assert "### Total Chapters: —" in texts and "**Covered Chapters:**\n## —" in texts
         assert len(ch.threads) == 1 and ch.threads[0].name == "chat"
         assert repo.get_config(f"chat_thread_id:{view['id']}") == str(ch.threads[0].id)
         assert len(ch.threads[0].sent) == 1 and "chat" in (ch.threads[0].sent[0].embed.to_dict().get("title") or "").lower()
@@ -233,8 +233,8 @@ async def main() -> None:
         assert latest["number"] == "42"
         hub_msg_obj = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))]
         texts, media = view_parts(hub_msg_obj.view)
-        assert "**Total Chapters:** 42" in texts
-        assert "**Covered Chapters:** —" in texts
+        assert "### Total Chapters: 42" in texts
+        assert "**Covered Chapters:**\n## —" in texts
         assert not any(
             any((e.to_dict().get("title") or "").startswith("New chapter") for e in m.embeds)
             for m in ch.live()
@@ -266,7 +266,7 @@ async def main() -> None:
         assert media == ["https://example.com/banner.png", "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"], media
         assert "## [A Regressor's Tale of Cultivation — Full Recap](https://youtu.be/abc123XYZ)" in texts
         assert "**Chapters covered:** Chapters 1–41" in texts
-        assert "**Covered Chapters:** 41 of 42 chapters covered" in texts
+        assert "**Covered Chapters:**\n## 41 of 42 chapters covered" in texts
 
         # 3a. a second, earlier-added video stays above the later one (upload order)
         await service.add_youtube_link(

@@ -450,9 +450,9 @@ class BotService:
         if s.get("description"):
             text += f"\n{s['description']}"
         text += (
-            "\n\n**Total Chapters:** "
+            "\n\n### Total Chapters: "
             + (str(total) if total else "—")
-            + "\n**Covered Chapters:** "
+            + "\n\n**Covered Chapters:**\n## "
             + covered_summary(yt, total)
         )
         container.add_item(discord.ui.TextDisplay(embeds.clip(text, 3900)))
