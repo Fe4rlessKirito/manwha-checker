@@ -4,7 +4,7 @@ Discord bot + remote MCP server for MangaRecap.
 
 - **One text channel per manhwa/manga**, auto-created and kept in sync, **read-only for @everyone** (the bot posts embeds) with a public **`chat` thread** for people to discuss the series.
 - **Series Directory channel** (also read-only) with a hyperlink to every series channel (plus source + latest YouTube link).
-- **Hub message** in each series channel (Components V2 container, reposted on every change): **banner** at top (agent-set `banner_url`, or composed from 2–6 panel image URLs by the bot), then **Title**, **Total Chapters: N**, **Covered Chapters: N of M chapters covered**, then each video in upload order: hyperlinked title, large thumbnail, chapters covered.
+- **Hub message** in each series channel (Components V2 container, **edited in place** on every change — no repost, no unread ping): **banner** at top (agent-set `banner_url`, or composed from 2–6 panel image URLs by the bot), then **Title**, **Total Chapters: N**, **Covered Chapters: N of M chapters covered**, then each video in upload order: hyperlinked title, large thumbnail, chapters covered.
 - **YouTube link tracking**: agents add/edit/remove videos and the chapters covered; the bot updates the hub + directory and posts an embed alert.
 - **Latest-chapter checks** using Hakuneko-style source adapters ported to Python (Asura Scans first; generic WordPress Mangastream theme too). New chapters are announced as embeds; the first check records a silent baseline.
 - **Remote MCP server** (Streamable HTTP, Bearer auth) so AI agents can do all of the above.
@@ -107,7 +107,7 @@ curl -sS -H "Authorization: Bearer $MCP_TOKEN" \
 | `update_series(series, ...)` | Edit title/description/source/cover/banner/aliases/status; refreshes hub + directory |
 | `set_banner(series, banner_url?, banner_panels?)` | Set the hub banner: one image URL, or 2–6 panel image URLs composed into a 1280×320 banner; neither clears it |
 | `delete_series(series, delete_channel=true)` | Removes series (and its channel by default) |
-| `add_youtube_link(series, video_url, title?, chapters_covered?, thumbnail_url?, description?, published_at?, announce=true)` | Upserts a video + chapters covered; thumbnail auto-derived for YouTube links or overridden; updates hub/directory; posts alert embed |
+| `add_youtube_link(series, video_url, title?, chapters_covered?, thumbnail_url?, description?, published_at?, announce=true)` | Upserts a video + chapters covered; thumbnail auto-derived for YouTube links or overridden; edits hub/directory in place; when `announce=true` posts one new alert embed (pings `ANNOUNCE_ROLE_ID` if set) |
 | `update_youtube_link(series, video_url, title?, chapters_covered?, thumbnail_url?, ...)` | Edit an existing video link (pass `thumbnail_url=""` to re-derive the YouTube thumb) |
 | `remove_youtube_link(series, video_url)` | Remove a video link |
 | `list_youtube_links(series?)` | All links, or for one series |
@@ -182,7 +182,8 @@ For each series the bot creates a text channel under the **MangaRecap** category
   1. **Banner** media gallery — the series `banner_url` image, or a 1280×800 PNG composed by the bot from `banner_panels` (attached as `attachment://banner.png`). Full container width; skipped if no banner is set.
   2. **Title** heading (links to the source) + description, then `**Total Chapters:** N` (recorded chapter count) and `**Covered Chapters:** N of M chapters covered` (deduplicated count parsed from every video's `chapters_covered`).
   3. **Video cards**, in upload order (first added on top): separator, `##` title hyperlinked to the video URL + **Chapters covered**, then the thumbnail as a full-width media gallery (auto `i.ytimg.com/vi/<id>/hqdefault.jpg` for YouTube links unless `thumbnail_url` is set). Overflow shows `+N more video(s) on YouTube` (8 videos max per hub).
-  The hub is **reposted** on every change: the old copy (and any duplicate Components V2 message) is deleted and the fresh message is sent at the bottom of the channel. Nothing is pinned, so there are no pin notices either. The directory works the same way.
+  The hub is **edited in place** on every change (`PATCH` on the existing message, banner attachment replaced when it changes, stray duplicate hub messages deleted) — so there is no new message, no unread marker and no notification. Nothing is pinned. The directory works the same way. The only new messages the bot posts are the per-event alerts (new video / new chapter).
+  **Pings:** hub/directory edits never ping. New-video alerts ping the optional `ANNOUNCE_ROLE_ID` role when set (never `@everyone`); chapter alerts are plain embeds. That gives people a role to opt into instead of pinging everyone on every video.
 - **Chapter alert embeds** when new chapters are found.
 - **YouTube alert embeds** when a link is added.
 - Anything agents post via `post_embed`.
@@ -215,4 +216,4 @@ See **[deploy/DEPLOY.md](deploy/DEPLOY.md)**. Short version:
   - **FadeHost** in detail: [deploy/FADEHOST.md](deploy/FADEHOST.md). Free = bot 24/7 + a web address that sleeps when idle (so remote MCP on free needs a keep-alive pinger on `/health` or the $3 Starter plan). Root `main.py` and `PORT` env support are included for it.
 - Render/Railway/Koyeb free tiers sleep or run on credits — not suitable for an always-on gateway.
 
-Secrets to set on any host: `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `MCP_TOKEN`. Optional: `MCP_PORT`, `DB_PATH`, `CHECK_INTERVAL_MINUTES`, `CATEGORY_NAME`, `DIRECTORY_CHANNEL_NAME`, `DEFAULT_YOUTUBE_URL`.
+Secrets to set on any host: `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `MCP_TOKEN`. Optional: `MCP_PORT`, `DB_PATH`, `CHECK_INTERVAL_MINUTES`, `CATEGORY_NAME`, `DIRECTORY_CHANNEL_NAME`, `DEFAULT_YOUTUBE_URL`, `READ_ONLY_CHANNELS`, `ACCESS_ROLE_ID`, `ANNOUNCE_ROLE_ID`.

@@ -36,12 +36,18 @@ class FakeMessage:
         self.deleted = False
         self.type = None
 
-    async def edit(self, embed=None, embeds=None):
+    async def edit(self, embed=None, embeds=None, view=None, attachments=None, **kwargs):
         if embeds is not None:
             self.embeds = list(embeds)
+            self.embed = self.embeds[0] if self.embeds else None
         elif embed is not None:
             self.embeds = [embed]
-        self.embed = self.embeds[0] if self.embeds else None
+            self.embed = embed
+        if view is not None:
+            self.view = view
+            self.components = view.to_components()
+            self.embeds = []
+            self.embed = None
         self.edits.append(embed)
         return self
 
@@ -239,8 +245,9 @@ async def main() -> None:
             any((e.to_dict().get("title") or "").startswith("New chapter") for e in m.embeds)
             for m in ch.live()
         ), "baseline must not post a chapter alert"
-        # repost semantics: the first hub was replaced (deleted) by a fresh pinned hub
-        assert ch.sent[0].deleted is True and ch.sent[0].pinned is False
+        # edit-in-place: the original hub message is edited, never reposted/deleted/pinned
+        assert ch.sent[0].deleted is False and ch.sent[0].pinned is False
+        assert int(repo.get_config(f"hub_message_id:{view['id']}")) == hub_msg0.id
         assert hub_msg_obj.pinned is False, "hub must not be pinned"
 
         def is_hub(m):
@@ -248,7 +255,7 @@ async def main() -> None:
 
         hubs_live = [m for m in ch.live() if is_hub(m)]
         assert len(hubs_live) == 1 and hubs_live[0].pinned is False
-        print("hub repost (delete old + send new, no pin): OK")
+        print("hub edited in place (no repost, no pin): OK")
 
         # 3. youtube link -> alert embed + hub update + directory link
         yt = await service.add_youtube_link(

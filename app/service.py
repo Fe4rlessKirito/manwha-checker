@@ -341,41 +341,7 @@ class BotService:
             log.exception("Could not ensure chat thread for %s", s.get("id"))
             return None
 
-    async def _upsert_message(
-        self,
-        channel: discord.TextChannel,
-        config_key: str,
-        embeds_list: list[discord.Embed],
-        marker: str,
-        files: list[discord.File] | None = None,
-    ) -> discord.Message:
-        """Replace-by-repost: delete the previous copy/copies, then send + pin a fresh message.
-
-        marker is a footer fragment (" · hub · " / " · directory · ") used to find and
-        remove stale copies even when the DB has no stored message id (fresh DB,
-        redeploy, duplicate messages from an older run).
-        """
-        stale: list[discord.Message] = []
-        seen: set[int] = set()
-
-        mid = self.repo.get_config(config_key)
-        if mid:
-            try:
-                old = await channel.fetch_message(int(mid))
-                stale.append(old)
-                seen.add(old.id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
-                pass
-
-        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
-
-        def has_marker(message: discord.Message) -> bool:
-            for e in getattr(message, "embeds", None) or []:
-                footer = e.footer.text if getattr(e, "footer", None) else ""
-                if footer and marker in footer:
-                    return True
-            return False
-
+    async def _history_and_pins(self, channel: discord.TextChannel) -> list[discord.Message]:
         candidates: list[discord.Message] = []
         try:
             candidates.extend(await channel.pins())
@@ -386,25 +352,58 @@ class BotService:
                 candidates.append(m)
         except Exception:
             pass
-        for m in candidates:
-            if m.id in seen or not m.embeds:
-                continue
-            if bot_id is not None and m.author.id != bot_id:
-                continue
-            if has_marker(m):
-                stale.append(m)
-                seen.add(m.id)
+        return candidates
 
-        for old in stale:
+    async def _upsert_message(
+        self,
+        channel: discord.TextChannel,
+        config_key: str,
+        embeds_list: list[discord.Embed],
+        marker: str,
+    ) -> discord.Message:
+        """Edit the tracked embed message in place (no repost -> no unread ping).
+
+        marker is a footer fragment (" · directory · ") used to adopt an existing copy
+        when the DB has no stored message id and to delete stray duplicates.
+        """
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+
+        def is_ours(message: discord.Message) -> bool:
+            if bot_id is not None and getattr(getattr(message, "author", None), "id", None) != bot_id:
+                return False
+            for e in getattr(message, "embeds", None) or []:
+                footer = e.footer.text if getattr(e, "footer", None) else ""
+                if footer and marker in footer:
+                    return True
+            return False
+
+        existing: discord.Message | None = None
+        mid = self.repo.get_config(config_key)
+        if mid:
             try:
-                await old.delete()
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                log.warning("Could not delete stale embed %s in #%s", old.id, channel.name)
+                existing = await channel.fetch_message(int(mid))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                existing = None
+        copies = [m for m in await self._history_and_pins(channel) if is_ours(m)]
+        if existing is None and copies:
+            existing = copies[0]
+        keep_id = existing.id if existing is not None else None
+        for m in copies:
+            if m.id != keep_id:
+                try:
+                    await m.delete()
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    log.warning("Could not delete duplicate embed %s in #%s", m.id, channel.name)
 
-        if files:
-            msg = await channel.send(embeds=embeds_list, files=files)
-        else:
-            msg = await channel.send(embeds=embeds_list)
+        if existing is not None:
+            try:
+                msg = await existing.edit(embeds=embeds_list)
+                self.repo.set_config(config_key, str(msg.id))
+                return msg
+            except discord.HTTPException:
+                log.exception("Could not edit message %s in #%s; sending a new one", existing.id, channel.name)
+
+        msg = await channel.send(embeds=embeds_list)
         self.repo.set_config(config_key, str(msg.id))
         return msg
 
@@ -482,48 +481,50 @@ class BotService:
         view: discord.ui.LayoutView,
         files: list[discord.File] | None = None,
     ) -> discord.Message:
-        """Replace-by-repost for a Components V2 message: delete stale hub message(s), send + pin the fresh view."""
-        stale: list[discord.Message] = []
-        seen: set[int] = set()
+        """Edit the tracked Components V2 hub in place (no repost -> no unread ping).
+
+        Adopts an existing hub message if the DB lost the id and deletes stray duplicate hubs.
+        When `files` is given the banner attachment is replaced; when None any old banner attachment is cleared.
+        """
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+
+        def is_hub(message: discord.Message) -> bool:
+            if getattr(message, "type", None) not in (None, discord.MessageType.default):
+                return False
+            if bot_id is not None and getattr(getattr(message, "author", None), "id", None) != bot_id:
+                return False
+            return bool(getattr(message, "components", None)) and not getattr(message, "embeds", None)
+
+        existing: discord.Message | None = None
         mid = self.repo.get_config(config_key)
         if mid:
             try:
-                old = await channel.fetch_message(int(mid))
-                stale.append(old)
-                seen.add(old.id)
+                existing = await channel.fetch_message(int(mid))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
-                pass
+                existing = None
+        hubs = [m for m in await self._history_and_pins(channel) if is_hub(m)]
+        if existing is None and hubs:
+            existing = hubs[0]
+        keep_id = existing.id if existing is not None else None
+        for m in hubs:
+            if m.id != keep_id:
+                try:
+                    await m.delete()
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    log.warning("Could not delete duplicate hub %s in #%s", m.id, channel.name)
 
-        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
-        candidates: list[discord.Message] = []
-        try:
-            candidates.extend(await channel.pins())
-        except Exception:
-            pass
-        try:
-            async for m in channel.history(limit=50):
-                candidates.append(m)
-        except Exception:
-            pass
-        for m in candidates:
-            if m.id in seen or getattr(m, "embeds", None):
-                continue
-            if bot_id is not None and getattr(getattr(m, "author", None), "id", None) != bot_id:
-                continue
-            if getattr(m, "components", None):
-                stale.append(m)
-                seen.add(m.id)
-
-        for old in stale:
+        if existing is not None:
             try:
-                await old.delete()
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                log.warning("Could not delete stale hub message %s in #%s", old.id, channel.name)
+                if files:
+                    msg = await existing.edit(view=view, attachments=files)
+                else:
+                    msg = await existing.edit(view=view, attachments=[])
+                self.repo.set_config(config_key, str(msg.id))
+                return msg
+            except discord.HTTPException:
+                log.exception("Could not edit hub %s in #%s; sending a new one", existing.id, channel.name)
 
-        if files:
-            msg = await channel.send(view=view, files=files)
-        else:
-            msg = await channel.send(view=view)
+        msg = await channel.send(view=view, files=files) if files else await channel.send(view=view)
         self.repo.set_config(config_key, str(msg.id))
         return msg
 
@@ -750,7 +751,13 @@ class BotService:
                     fields=fields,
                     footer="MangaRecap · YouTube",
                 )
-                await ch.send(embed=embed)
+                send_kwargs: dict[str, Any] = {"embed": embed}
+                role_id = self.settings.announce_role_id
+                if role_id:
+                    # opt-in ping for new videos only: role mention, never @everyone
+                    send_kwargs["content"] = f"<@&{role_id}>"
+                    send_kwargs["allowed_mentions"] = discord.AllowedMentions(roles=True, everyone=False, users=False)
+                await ch.send(**send_kwargs)
         return {"created": created, "link": _yt_view(link), "series_id": s["id"]}
 
     async def update_youtube_link(
