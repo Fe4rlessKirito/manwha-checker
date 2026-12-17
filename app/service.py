@@ -449,10 +449,11 @@ class BotService:
         text = title_md
         if s.get("description"):
             text += f"\n{s['description']}"
+        # headings make the two labels big; the values stay regular-size text
         text += (
             "\n\n### Total Chapters: "
             + (str(total) if total else "—")
-            + "\n\n**Covered Chapters:**\n## "
+            + "\n\n### Covered Chapters:\n"
             + covered_summary(yt, total)
         )
         container.add_item(discord.ui.TextDisplay(embeds.clip(text, 3900)))
