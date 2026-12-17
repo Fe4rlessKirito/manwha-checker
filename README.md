@@ -4,7 +4,7 @@ Discord bot + remote MCP server for MangaRecap.
 
 - **One text channel per manhwa/manga**, auto-created and kept in sync, **read-only for @everyone** (the bot posts embeds) with a public **`chat` thread** for people to discuss the series.
 - **Series Directory channel** (also read-only) with a hyperlink to every series channel (plus source + latest YouTube link).
-- **Pinned hub message** in each series channel (stacked embeds): **banner** at top (agent-set `banner_url`, or composed from 2–6 panel image URLs by the bot), then **TITLE**, **TOTAL CHAPTERS**, **COVERED CHAPTERS**, then one card per video: hyperlinked title, thumbnail (auto YouTube thumb or custom), chapters covered.
+- **Hub message** in each series channel (Components V2 container, reposted on every change): **banner** at top (agent-set `banner_url`, or composed from 2–6 panel image URLs by the bot), then **Title**, **Total Chapters: N**, **Covered Chapters: N of M chapters covered**, then each video in upload order: hyperlinked title, large thumbnail, chapters covered.
 - **YouTube link tracking**: agents add/edit/remove videos and the chapters covered; the bot updates the hub + directory and posts an embed alert.
 - **Latest-chapter checks** using Hakuneko-style source adapters ported to Python (Asura Scans first; generic WordPress Mangastream theme too). New chapters are announced as embeds; the first check records a silent baseline.
 - **Remote MCP server** (Streamable HTTP, Bearer auth) so AI agents can do all of the above.
@@ -40,7 +40,7 @@ mangarecap-discord/
 3. Left menu **General Information** → copy **Application ID** (needed for the invite URL).
 4. Invite the bot to your server:
    - Scopes: `bot` and `applications.commands`
-   - Permissions needed: **Manage Channels** (create/delete series channels), **View Channels**, **Send Messages**, **Embed Links**, **Read Message History**, **Manage Messages** (pin the hub/directory embeds).
+   - Permissions needed: **Manage Channels** (create/delete series channels + read-only overwrites), **View Channels**, **Send Messages**, **Embed Links**, **Read Message History**, **Manage Messages** (delete the old copies before reposting). Administrator works too. The bot does not pin anything.
    - Ready-made URL — replace `YOUR_APP_ID`:
      ```
      https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&permissions=93200&scope=bot%20applications.commands
@@ -176,13 +176,13 @@ Use the matching Hakuneko connector in `third_party/hakuneko/src/web/mjs/connect
 
 ## 4. How the Discord side is laid out
 
-For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). The category, directory and series channels are **read-only for @everyone** (`READ_ONLY_CHANNELS=1`, default): everyone can view them but only the bot — plus any role id in `ACCESS_ROLE_ID` — can post. Each series channel gets one public thread named **`chat`** (kept unarchived on sync) where everyone who can view the channel can talk about the series. Inside the channel:
+For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). The category, directory and series channels are **read-only for @everyone** (`READ_ONLY_CHANNELS=1`, default): everyone can view them but only the bot — plus any role id in `ACCESS_ROLE_ID` — can post. Each series channel gets one public thread named **`chat`** (kept unarchived on sync) where everyone who can view the channel can talk about the series — its intro embed is a friendly welcome ("Pull up a chair — this is the place to talk about …"). Inside the channel:
 
-- **Pinned hub message** — one **Components V2 container** (uniform width, no ragged embeds), top to bottom:
+- **Hub message** — one **Components V2 container** (uniform width, no ragged embeds; **not pinned** — reposted on every change), top to bottom:
   1. **Banner** media gallery — the series `banner_url` image, or a 1280×800 PNG composed by the bot from `banner_panels` (attached as `attachment://banner.png`). Full container width; skipped if no banner is set.
-  2. **Title** heading (links to the source) + description, then **TOTAL CHAPTERS** (recorded chapter count) and **COVERED CHAPTERS** (deduplicated count parsed from every video's `chapters_covered`, e.g. `41 of 42 chapters covered`).
+  2. **Title** heading (links to the source) + description, then `**Total Chapters:** N` (recorded chapter count) and `**Covered Chapters:** N of M chapters covered` (deduplicated count parsed from every video's `chapters_covered`).
   3. **Video cards**, in upload order (first added on top): separator, `##` title hyperlinked to the video URL + **Chapters covered**, then the thumbnail as a full-width media gallery (auto `i.ytimg.com/vi/<id>/hqdefault.jpg` for YouTube links unless `thumbnail_url` is set). Overflow shows `+N more video(s) on YouTube` (8 videos max per hub).
-  The hub is **reposted** on every change: the old copy (and any duplicate Components V2 message) is deleted, the fresh message is sent and pinned, and Discord's "pinned a message" system notice is deleted too.
+  The hub is **reposted** on every change: the old copy (and any duplicate Components V2 message) is deleted and the fresh message is sent at the bottom of the channel. Nothing is pinned, so there are no pin notices either. The directory works the same way.
 - **Chapter alert embeds** when new chapters are found.
 - **YouTube alert embeds** when a link is added.
 - Anything agents post via `post_embed`.

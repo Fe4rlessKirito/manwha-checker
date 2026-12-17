@@ -124,8 +124,8 @@ def covered_summary(links: list[dict[str, Any]], total: int) -> str:
                 covered.add(n)
     if covered:
         if total:
-            return f"**{len(covered)}** of **{total}** chapters covered"
-        return f"**{len(covered)}** chapter(s) covered"
+            return f"{len(covered)} of {total} chapters covered"
+        return f"{len(covered)} chapter(s) covered"
     if texts:
         return embeds.clip("; ".join(texts), 1024)
     return "—"
@@ -320,7 +320,9 @@ class BotService:
                     await thread.send(
                         embed=embeds.build(
                             f"{s['title']} — chat",
-                            f"Talk about **{s['title']}** here. The channel above is announcements only; this thread is for discussion.",
+                            f"Pull up a chair — this is the place to talk about **{s['title']}**. "
+                            "Share your theories, favourite moments and chapter reactions. "
+                            "Be kind, have fun, and enjoy the story!",
                             color=embeds.INFO,
                             footer="MangaRecap · series chat",
                         )
@@ -403,18 +405,6 @@ class BotService:
             msg = await channel.send(embeds=embeds_list, files=files)
         else:
             msg = await channel.send(embeds=embeds_list)
-        try:
-            await msg.pin(reason="MangaRecap pinned embed")
-        except (discord.Forbidden, discord.HTTPException) as exc:
-            log.warning("Could not pin message %s in #%s: %s", msg.id, channel.name, exc)
-        else:
-            # Discord posts a "pinned a message" system notice; remove it so the channel stays embeds-only.
-            try:
-                async for m in channel.history(limit=5):
-                    if m.type == discord.MessageType.pins_add:
-                        await m.delete()
-            except (discord.Forbidden, discord.HTTPException):
-                pass
         self.repo.set_config(config_key, str(msg.id))
         return msg
 
@@ -460,9 +450,9 @@ class BotService:
         if s.get("description"):
             text += f"\n{s['description']}"
         text += (
-            "\n\n**TOTAL CHAPTERS**\n"
+            "\n\n**Total Chapters:** "
             + (str(total) if total else "—")
-            + "\n\n**COVERED CHAPTERS**\n"
+            + "\n**Covered Chapters:** "
             + covered_summary(yt, total)
         )
         container.add_item(discord.ui.TextDisplay(embeds.clip(text, 3900)))
@@ -533,17 +523,6 @@ class BotService:
             msg = await channel.send(view=view, files=files)
         else:
             msg = await channel.send(view=view)
-        try:
-            await msg.pin(reason="MangaRecap hub")
-        except (discord.Forbidden, discord.HTTPException) as exc:
-            log.warning("Could not pin hub %s in #%s: %s", msg.id, channel.name, exc)
-        else:
-            try:
-                async for m in channel.history(limit=5):
-                    if m.type == discord.MessageType.pins_add:
-                        await m.delete()
-            except (discord.Forbidden, discord.HTTPException):
-                pass
         self.repo.set_config(config_key, str(msg.id))
         return msg
 

@@ -218,10 +218,11 @@ async def main() -> None:
         texts, media = view_parts(hub_msg0.view)
         assert media == ["https://example.com/banner.png"], media
         assert "# [A Regressor's Tale of Cultivation]" in texts
-        assert "**TOTAL CHAPTERS**\n—" in texts and "**COVERED CHAPTERS**\n—" in texts
+        assert "**Total Chapters:** —" in texts and "**Covered Chapters:** —" in texts
         assert len(ch.threads) == 1 and ch.threads[0].name == "chat"
         assert repo.get_config(f"chat_thread_id:{view['id']}") == str(ch.threads[0].id)
         assert len(ch.threads[0].sent) == 1 and "chat" in (ch.threads[0].sent[0].embed.to_dict().get("title") or "").lower()
+        assert "Pull up a chair" in (ch.threads[0].sent[0].embed.to_dict().get("description") or "")
         print("directory embed + hub view (banner/title/stats) + chat thread: OK")
 
         # 2. live chapter check -> baseline, no alert spam
@@ -232,21 +233,22 @@ async def main() -> None:
         assert latest["number"] == "42"
         hub_msg_obj = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))]
         texts, media = view_parts(hub_msg_obj.view)
-        assert "**TOTAL CHAPTERS**\n42" in texts
-        assert "**COVERED CHAPTERS**\n—" in texts
+        assert "**Total Chapters:** 42" in texts
+        assert "**Covered Chapters:** —" in texts
         assert not any(
             any((e.to_dict().get("title") or "").startswith("New chapter") for e in m.embeds)
             for m in ch.live()
         ), "baseline must not post a chapter alert"
         # repost semantics: the first hub was replaced (deleted) by a fresh pinned hub
-        assert ch.sent[0].deleted is True and ch.sent[0].pinned is True
+        assert ch.sent[0].deleted is True and ch.sent[0].pinned is False
+        assert hub_msg_obj.pinned is False, "hub must not be pinned"
 
         def is_hub(m):
             return getattr(m, "view", None) is not None and not m.embeds
 
         hubs_live = [m for m in ch.live() if is_hub(m)]
-        assert len(hubs_live) == 1 and hubs_live[0].pinned is True
-        print("hub repost (delete old + pin new): OK")
+        assert len(hubs_live) == 1 and hubs_live[0].pinned is False
+        print("hub repost (delete old + send new, no pin): OK")
 
         # 3. youtube link -> alert embed + hub update + directory link
         yt = await service.add_youtube_link(
@@ -264,7 +266,7 @@ async def main() -> None:
         assert media == ["https://example.com/banner.png", "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"], media
         assert "## [A Regressor's Tale of Cultivation — Full Recap](https://youtu.be/abc123XYZ)" in texts
         assert "**Chapters covered:** Chapters 1–41" in texts
-        assert "**COVERED CHAPTERS**\n**41** of **42** chapters covered" in texts
+        assert "**Covered Chapters:** 41 of 42 chapters covered" in texts
 
         # 3a. a second, earlier-added video stays above the later one (upload order)
         await service.add_youtube_link(
