@@ -244,7 +244,7 @@ class BotService:
             # Discord posts a "pinned a message" system notice; remove it so the channel stays embeds-only.
             try:
                 async for m in channel.history(limit=5):
-                    if m.type == discord.MessageType.pinned_message:
+                    if m.type == discord.MessageType.pins_add:
                         await m.delete()
             except (discord.Forbidden, discord.HTTPException):
                 pass
