@@ -212,9 +212,131 @@ class WordPressMangastreamSource(ChapterSource):
         return chapters
 
 
+def parse_madara_chapters(html: str, page_url: str) -> list[ChapterInfo]:
+    soup = BeautifulSoup(html, "html.parser")
+    anchors = (
+        soup.select("li.wp-manga-chapter > a")
+        or soup.select("li.wp-manga-chapter a")
+        or soup.select(".wp-manga-chapter a")
+    )
+    out: list[ChapterInfo] = []
+    for a in anchors:
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith("javascript:"):
+            continue
+        title = _clean_title(a.get_text(" ", strip=True))
+        if not title:
+            continue
+        out.append(ChapterInfo(number=_number_from_text(title), title=title, url=urljoin(page_url, href)))
+    out.sort(key=_sort_key, reverse=True)
+    return out
+
+
+class WordPressMadaraSource(ChapterSource):
+    """WordPress Madara theme (MangaSushi and many similar sites).
+
+    The chapter list is lazy-loaded by the theme: the series page contains
+    <div id="manga-chapters-holder" data-id="N"> and JS POSTs to {series_url}ajax/chapters/.
+    Older Madara installs use admin-ajax action=manga_get_chapters with that data-id.
+    """
+
+    name = "wordpress_madara"
+    label = "WordPress Madara theme (MangaSushi & similar)"
+
+    def __init__(self, timeout: float = 30.0):
+        self.timeout = timeout
+
+    async def fetch_chapters(self, series_url: str) -> list[ChapterInfo]:
+        url = (series_url or "").strip().split("#")[0].split("?")[0]
+        if not url.startswith(("http://", "https://")):
+            raise SourceError("wordpress_madara: series_url must be a full http(s) URL")
+        if not url.endswith("/"):
+            url += "/"
+        headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=self.timeout) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            page_url = str(resp.url).split("#")[0].split("?")[0]
+            if not page_url.endswith("/"):
+                page_url += "/"
+            chapters = parse_madara_chapters(resp.text, page_url)
+            ajax_headers = {"Referer": page_url, "X-Requested-With": "XMLHttpRequest"}
+            if not chapters:
+                r2 = await client.post(page_url + "ajax/chapters/", headers=ajax_headers)
+                if r2.status_code == 200 and r2.text.strip():
+                    chapters = parse_madara_chapters(r2.text, page_url)
+            if not chapters:
+                m = re.search(r'id="manga-chapters-holder"[^>]*data-id="(\d+)"', resp.text) or re.search(
+                    r'data-id="(\d+)"[^>]*id="manga-chapters-holder"', resp.text
+                )
+                if m:
+                    host = urlparse(page_url).hostname or ""
+                    r3 = await client.post(
+                        f"https://{host}/wp-admin/admin-ajax.php",
+                        data={"action": "manga_get_chapters", "manga": m.group(1)},
+                        headers={**ajax_headers, "Content-Type": "application/x-www-form-urlencoded"},
+                    )
+                    if r3.status_code == 200 and r3.text.strip():
+                        chapters = parse_madara_chapters(r3.text, page_url)
+        if not chapters:
+            raise SourceError("wordpress_madara: no chapters parsed (check the series URL or the theme may have changed).")
+        return chapters
+
+
+def parse_weebcentral_chapters(html: str, base: str) -> list[ChapterInfo]:
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[ChapterInfo] = []
+    for a in soup.select('a[href*="/chapters/"]'):
+        href = (a.get("href") or "").strip()
+        if not href:
+            continue
+        title_el = a.select_one("span.grow span")
+        title = _clean_title(title_el.get_text(" ", strip=True) if title_el else a.get_text(" ", strip=True))
+        if not title:
+            continue
+        out.append(ChapterInfo(number=_number_from_text(title), title=title, url=urljoin(base + "/", href)))
+    out.sort(key=_sort_key, reverse=True)
+    return out
+
+
+class WeebCentralSource(ChapterSource):
+    """Weeb Central — chapter list lives at {base}/series/{id}/full-chapter-list."""
+
+    name = "weebcentral"
+    label = "Weeb Central (weebcentral.com)"
+
+    def __init__(self, timeout: float = 30.0):
+        self.timeout = timeout
+
+    async def fetch_chapters(self, series_url: str) -> list[ChapterInfo]:
+        url = (series_url or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise SourceError("weebcentral: series_url must be a full http(s) URL")
+        m = re.search(r"/series/([^/?#]+)", url)
+        if not m:
+            raise SourceError("weebcentral: series_url must contain /series/<id>/<slug>")
+        series_id = m.group(1)
+        host = urlparse(url).hostname or "weebcentral.com"
+        base = f"https://{host}"
+        headers = {
+            "User-Agent": UA,
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": base + "/",
+        }
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=self.timeout) as client:
+            resp = await client.get(f"{base}/series/{series_id}/full-chapter-list")
+            resp.raise_for_status()
+            chapters = parse_weebcentral_chapters(resp.text, base)
+        if not chapters:
+            raise SourceError("weebcentral: no chapters parsed (check the series URL).")
+        return chapters
+
+
 SOURCES: dict[str, ChapterSource] = {
     "asura": AsuraScansSource(),
     "wordpress_mangastream": WordPressMangastreamSource(),
+    "wordpress_madara": WordPressMadaraSource(),
+    "weebcentral": WeebCentralSource(),
 }
 
 SOURCE_ALIASES = {
@@ -225,6 +347,14 @@ SOURCE_ALIASES = {
     "wordpress": "wordpress_mangastream",
     "wordpress_mangastream": "wordpress_mangastream",
     "mangastream": "wordpress_mangastream",
+    "wordpress_madara": "wordpress_madara",
+    "madara": "wordpress_madara",
+    "mangasushi": "wordpress_madara",
+    "manga-sushi": "wordpress_madara",
+    "sushi": "wordpress_madara",
+    "weebcentral": "weebcentral",
+    "weeb-central": "weebcentral",
+    "weeb": "weebcentral",
 }
 
 
@@ -242,6 +372,10 @@ def resolve_source_name(site: str | None, series_url: str | None) -> str | None:
         host = ""
     if "asurascans" in host or "asuratoon" in host:
         return "asura"
+    if "weebcentral" in host:
+        return "weebcentral"
+    if "mangasushi" in host:
+        return "wordpress_madara"
     if host:
         return "wordpress_mangastream"
     return None

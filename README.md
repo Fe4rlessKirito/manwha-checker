@@ -156,10 +156,12 @@ Adapters are pure Python (`app/sources.py`) so the bot runs headless on a server
 |---|---|---|
 | `asura` | asurascans.com | Fetches the series page; reads the Astro `<astro-island>` `ChapterListReact` props JSON (decodes Astro's `[kind, payload]` tuples) → chapter number, title, URL, `published_at`. |
 | `wordpress_mangastream` | any WordPress Mangastream-theme site | Same selectors as Hakuneko's `WordPressMangastream.mjs`: `div#chapterlist ul li div.eph-num a > span.chapternum`. |
+| `wordpress_madara` | **mangasushi.org** + any WordPress Madara-theme site | Selector `li.wp-manga-chapter > a` (Hakuneko `WordPressMadara.mjs`). Madara lazy-loads the list: if the series page has no chapter anchors, the adapter POSTs to `{series_url}ajax/chapters/`, then falls back to admin-ajax `action=manga_get_chapters` with the `#manga-chapters-holder` data-id. Aliases: `mangasushi`, `madara`, `sushi`. |
+| `weebcentral` | **weebcentral.com** | Takes the series URL (`/series/<id>/<slug>`) and fetches `/series/<id>/full-chapter-list`; parses `a[href*="/chapters/"]` titles from `span.grow span` (e.g. `Episode 343` → number `343`). |
 
 Notes:
 
-- If `source_site` is omitted, the adapter is inferred from `source_url` (host contains `asurascans` → `asura`, otherwise `wordpress_mangastream`).
+- If `source_site` is omitted, the adapter is inferred from `source_url`: host contains `asurascans`/`asuratoon` → `asura`, `weebcentral` → `weebcentral`, `mangasushi` → `wordpress_madara`, otherwise `wordpress_mangastream`.
 - Hakuneko's upstream `AsuraScans.mjs` still targets the old `asuratoon.com` WordPress theme; the current `asurascans.com` site is an Astro app, so the Python `asura` adapter parses the new markup directly. The plain slug URL (`/comics/a-regressors-tale-of-cultivation`) redirects to the canonical hashed URL and works.
 - Chapter alerts: the first successful check inserts rows silently (`announced=1`, `baseline: true`). Later checks post **one embed listing all new chapters** and mark them announced, so re-runs never duplicate.
 - Background loop runs `check_latest_chapters(None)` every `CHECK_INTERVAL_MINUTES` (default 60).
