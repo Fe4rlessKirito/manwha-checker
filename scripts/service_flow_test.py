@@ -28,16 +28,23 @@ class FakeMessage:
     def __init__(self, embed):
         self.id = next(_ids)
         self.embed = embed
+        self.embeds = [embed] if embed is not None else []
         self.edits = []
         self.pinned = False
+        self.deleted = False
 
     async def edit(self, embed=None):
         self.embed = embed
+        self.embeds = [embed] if embed is not None else []
         self.edits.append(embed)
         return self
 
     async def pin(self, reason=None):
         self.pinned = True
+
+    async def delete(self):
+        self.deleted = True
+        return self
 
 
 class FakeChannel:
@@ -57,6 +64,20 @@ class FakeChannel:
         if mid in self.messages:
             return self.messages[mid]
         raise ValueError("fake not found")
+
+    async def pins(self):
+        return [m for m in self.sent if m.pinned and not m.deleted]
+
+    def history(self, limit=50):
+        async def gen():
+            for m in reversed(self.sent):
+                if not m.deleted:
+                    yield m
+
+        return gen()
+
+    def live(self):
+        return [m for m in self.sent if not m.deleted]
 
 
 class FakeGuild:
@@ -143,7 +164,14 @@ async def main() -> None:
         assert latest["number"] == "42"
         hub = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed.to_dict()
         assert "Chapter 42" in next(f["value"] for f in hub["fields"] if f["name"] == "Latest chapter")
-        assert len(ch.sent) == 1, "baseline must not post a chapter alert"
+        assert not any(
+            (m.embed.to_dict().get("title") or "").startswith("New chapter") for m in ch.live()
+        ), "baseline must not post a chapter alert"
+        # repost semantics: the first hub was replaced (deleted) by a fresh pinned hub
+        assert ch.sent[0].deleted is True and ch.sent[0].pinned is True
+        hubs_live = [m for m in ch.live() if "· hub ·" in (m.embed.to_dict().get("footer") or {}).get("text", "")]
+        assert len(hubs_live) == 1 and hubs_live[0].pinned is True
+        print("hub repost (delete old + pin new): OK")
 
         # 3. youtube link -> alert embed + hub update + directory link
         yt = await service.add_youtube_link(
@@ -202,20 +230,37 @@ async def main() -> None:
                     ),
                 ]
 
+        def alerts():
+            return [
+                m for m in ch.live()
+                if (m.embed.to_dict().get("title") or "").startswith("New chapter")
+            ]
+
         real_get_source = service_module.get_source
         service_module.get_source = lambda site, url: FakeSource()
         try:
-            before = len(ch.sent)
             res2 = await service.check_latest_chapters("Regressor")
             assert len(res2["new"]) == 1 and res2["new"][0]["number"] == "44"
-            assert len(ch.sent) == before + 1, "should post one chapter alert embed"
-            alert = ch.sent[-1].embed.to_dict()
-            assert alert["title"].startswith("New chapter") and "https://asurascans.com/x/44" in json.dumps(alert)
+            assert len(alerts()) == 1, "should post one chapter alert embed"
+            alert = alerts()[0].embed.to_dict()
+            assert "https://asurascans.com/x/44" in json.dumps(alert)
             res3 = await service.check_latest_chapters("Regressor")
-            assert res3["new"] == [] and len(ch.sent) == before + 1, "must not re-announce"
-            print("new chapter alert + no-repeat: OK")
+            assert res3["new"] == [] and len(alerts()) == 1, "must not re-announce"
+            live_hubs = [m for m in ch.live() if "· hub ·" in (m.embed.to_dict().get("footer") or {}).get("text", "")]
+            assert len(live_hubs) == 1, "only one live hub at a time"
+            print("new chapter alert + no-repeat + single live hub: OK")
         finally:
             service_module.get_source = real_get_source
+
+        # 6b. orphan/duplicate pinned embeds with the marker are cleaned up on refresh
+        dup = await ch.send(embed=ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed)
+        await dup.pin()
+        # the real hub message is tracked; dup is not. Next refresh must delete dup.
+        await service.sync_channels()
+        assert dup.deleted is True, "duplicate pinned hub should be removed on refresh"
+        directory_dups = [m for m in directory.sent if not m.deleted]
+        assert len(directory_dups) == 1, "only one live directory embed"
+        print("duplicate pinned embed cleanup: OK")
 
         # 7. sync + status
         sync = await service.sync_channels()

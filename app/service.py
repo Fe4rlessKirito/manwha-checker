@@ -183,41 +183,63 @@ class BotService:
         self.repo.set_config("directory_channel_id", str(ch.id))
         return ch
 
-    async def _upsert_message(self, channel: discord.TextChannel, config_key: str, embed: discord.Embed) -> discord.Message:
-        msg: discord.Message | None = None
+    async def _upsert_message(
+        self,
+        channel: discord.TextChannel,
+        config_key: str,
+        embed: discord.Embed,
+        marker: str,
+    ) -> discord.Message:
+        """Replace-by-repost: delete the previous copy/copies, then send + pin a fresh embed.
+
+        marker is a footer fragment (" · hub · " / " · directory · ") used to find and
+        remove stale copies even when the DB has no stored message id (fresh DB,
+        redeploy, duplicate messages from an older run).
+        """
+        stale: list[discord.Message] = []
+        seen: set[int] = set()
+
         mid = self.repo.get_config(config_key)
         if mid:
             try:
-                msg = await channel.fetch_message(int(mid))
+                old = await channel.fetch_message(int(mid))
+                stale.append(old)
+                seen.add(old.id)
             except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
-                msg = None
-        if msg is None:
-            # Adopt an existing pinned bot embed with the same title (fresh DB, redeploy, second instance).
+                pass
+
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+        candidates: list[discord.Message] = []
+        try:
+            candidates.extend(await channel.pins())
+        except Exception:
+            pass
+        try:
+            async for m in channel.history(limit=50):
+                candidates.append(m)
+        except Exception:
+            pass
+        for m in candidates:
+            if m.id in seen or not m.embeds:
+                continue
+            if bot_id is not None and m.author.id != bot_id:
+                continue
+            footer = (m.embeds[0].footer.text if m.embeds[0].footer else "") or ""
+            if marker in footer:
+                stale.append(m)
+                seen.add(m.id)
+
+        for old in stale:
             try:
-                pins = await channel.pins()
-            except Exception:
-                pins = []
-            bot_id = getattr(getattr(self.bot, "user", None), "id", None)
-            for pin in pins:
-                if (
-                    bot_id is not None
-                    and pin.author.id == bot_id
-                    and pin.embeds
-                    and pin.embeds[0].title == embed.title
-                ):
-                    msg = pin
-                    self.repo.set_config(config_key, str(pin.id))
-                    break
-        if msg is not None:
-            try:
-                return await msg.edit(embed=embed)
-            except discord.HTTPException:
-                log.exception("Could not edit message %s in #%s; sending a new one", mid, channel.name)
+                await old.delete()
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                log.warning("Could not delete stale embed %s in #%s", old.id, channel.name)
+
         msg = await channel.send(embed=embed)
         try:
             await msg.pin(reason="MangaRecap pinned embed")
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            log.warning("Could not pin message %s in #%s: %s", msg.id, channel.name, exc)
         self.repo.set_config(config_key, str(msg.id))
         return msg
 
@@ -236,7 +258,7 @@ class BotService:
                 extras.append(f"[YouTube]({self.settings.default_youtube_url})")
             lines.append(head + (" — " + " · ".join(extras) if extras else ""))
         desc = "\n".join(lines) if lines else "No series registered yet."
-        footer = f"{len(series_list)} series · synced {now_iso()}"
+        footer = f"MangaRecap · directory · {len(series_list)} series · synced {now_iso()}"
         return embeds.build("Series Directory", desc, color=embeds.BRAND, footer=footer)
 
     def _hub_embed(self, s: dict[str, Any]) -> discord.Embed:
@@ -278,18 +300,18 @@ class BotService:
             color=embeds.BRAND,
             fields=fields,
             thumbnail_url=s.get("cover_url") or None,
-            footer="MangaRecap · pinned hub",
+            footer="MangaRecap · hub · pinned",
         )
 
     async def _refresh_hub_locked(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_series_channel(s, category)
-        await self._upsert_message(ch, f"hub_message_id:{s['id']}", self._hub_embed(s))
+        await self._upsert_message(ch, f"hub_message_id:{s['id']}", self._hub_embed(s), " · hub · ")
         return ch
 
     async def _refresh_directory_locked(self, category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_directory_channel(category)
         series_list = self.repo.list_series(include_inactive=False)
-        await self._upsert_message(ch, "directory_message_id", self._directory_embed(series_list))
+        await self._upsert_message(ch, "directory_message_id", self._directory_embed(series_list), " · directory · ")
         return ch
 
     # ---------------------------------------------------------- public reads
