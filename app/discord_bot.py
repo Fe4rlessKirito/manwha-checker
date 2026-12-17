@@ -15,9 +15,10 @@ log = logging.getLogger("mangarecap.bot")
 
 # self-assignable roles via reactions in #pick-your-roles (emoji -> role name)
 REACTION_ROLES: dict[str, str] = {
-    "\U0001F3AC": "Video Pings",    # 🎬
-    "\U0001F4D6": "Chapter Pings",  # 📖
-    "\U0001F648": "Spoilers",       # 🙈
+    "\U0001F3AC": "Video Pings",      # 🎬
+    "\U0001F4D6": "Chapter Pings",    # 📖
+    "\U0001F3A5": "Production Pings",  # 🎥
+    "\U0001F648": "Spoilers",         # 🙈
 }
 ROLES_CHANNEL_NAME = "pick-your-roles"
 
@@ -56,9 +57,11 @@ class MangaBot(discord.Client):
     # -------------------------------------------------------- reaction roles
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         await self._apply_reaction_role(payload, add=True)
+        await self.service.handle_suggestion_reaction(payload)
 
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
         await self._apply_reaction_role(payload, add=False)
+        await self.service.handle_suggestion_reaction(payload)
 
     async def _apply_reaction_role(self, payload: discord.RawReactionActionEvent, *, add: bool) -> None:
         try:
@@ -197,3 +200,63 @@ class MangaBot(discord.Client):
                     lines.append(line)
                 embed = embeds.build(f"YouTube — {s['title']}", "\n".join(lines), color=embeds.YOUTUBE)
             await interaction.response.send_message(embed=embed)
+
+        SITE_CHOICES = [
+            app_commands.Choice(name="Asura Scans", value="asura"),
+            app_commands.Choice(name="MangaSushi", value="mangasushi"),
+            app_commands.Choice(name="WeebCentral", value="weebcentral"),
+            app_commands.Choice(name="Other", value="other"),
+        ]
+        KIND_CHOICES = [
+            app_commands.Choice(name="Manhwa", value="Manhwa"),
+            app_commands.Choice(name="Manga", value="Manga"),
+            app_commands.Choice(name="Manhua", value="Manhua"),
+            app_commands.Choice(name="Not sure", value=""),
+        ]
+
+        @tree.command(name="suggest", description="Suggest a series for a future recap — it gets added to the list for voting")
+        @app_commands.describe(
+            title="Series name",
+            site="Where to read it",
+            kind="Manhwa / Manga / Manhua",
+            url="Link to the series page (optional)",
+            note="Short pitch (optional)",
+        )
+        @app_commands.choices(site=SITE_CHOICES, kind=KIND_CHOICES)
+        async def suggest_cmd(
+            interaction: discord.Interaction,
+            title: str,
+            site: app_commands.Choice[str] | None = None,
+            kind: app_commands.Choice[str] | None = None,
+            url: str | None = None,
+            note: str = "",
+        ) -> None:
+            await interaction.response.defer(thinking=True, ephemeral=True)
+            try:
+                res = await service.create_suggestion(
+                    title=title,
+                    site=site.value if site else "other",
+                    kind=kind.value if kind else "",
+                    url=url,
+                    note=note,
+                    author=interaction.user,
+                )
+            except Exception as exc:
+                await interaction.followup.send(
+                    embed=embeds.build("Couldn't add the suggestion", str(exc), color=embeds.WARNING), ephemeral=True
+                )
+                return
+            link = res.get("list_url") or ""
+            if res.get("duplicate"):
+                embed = embeds.build(
+                    "Already suggested",
+                    f"**{res['title']}** is already on the list — react {res['emoji']} to vote for it.\n{link}",
+                    color=embeds.INFO,
+                )
+            else:
+                embed = embeds.build(
+                    "Suggestion added",
+                    f"**{res['title']}** → {res['emoji']}\nIt's on the list — vote here: {link}",
+                    color=embeds.SUCCESS,
+                )
+            await interaction.followup.send(embed=embed, ephemeral=True)

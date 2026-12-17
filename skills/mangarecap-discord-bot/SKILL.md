@@ -17,7 +17,7 @@ bot / MCP. The bot is a separate hosted service; you talk to it only through its
 | Auth | `Authorization: Bearer <MCP_TOKEN>` on every MCP call |
 | Health | `GET https://manwha-checker.fadehost.app/health` → `{"status":"ok","bot_ready":true}` (no auth) |
 | Token location | `MCP_TOKEN` — provided by the creator / read from the environment variable in your agent environment. Never hardcode it in files or commit it |
-| Tool count | 16 (`list_sources()` gives the available chapter adapters) |
+| Tool count | 19 (`list_sources()` gives the available chapter adapters) |
 | Chapter sources | `asura` = asurascans.com ? `wordpress_madara` = mangasushi.org + other Madara sites (aliases `mangasushi`, `madara`) ? `weebcentral` = weebcentral.com ? `wordpress_mangastream` = generic Mangastream theme |
 
 Client entry (Claude Desktop / Cursor / Codex-style remote MCP):
@@ -55,8 +55,9 @@ from here.
 - Hub and directory changes are **silent edits**. The only new bot messages are alerts:
   - **new-video alert** — posted in `#new-videos` and pings the opt-in **Video Pings** role; a silent copy also lands in the series channel. (If `#new-videos` is missing it falls back to the series channel with the ping.) Never `@everyone`.
   - **new-chapter alert** — posted in the series channel and pings the opt-in **Chapter Pings** role when the server has it. Never `@everyone`.
-- Server layout around the bot: **START HERE** (`#welcome`, `#rules`, `#announcements`, `#pick-your-roles` — read-only), **RETOLD IN INK** (`#new-videos` read-only, `#series-suggestions`), **COMMUNITY** (`#general-chat`, `#theories`, `#recommendations`, `#fan-art-and-memes`), **SPOILERS** (`#spoiler-talk` — Spoilers role only), **MangaRecap** (bot-managed directory + series channels), **STAFF** (`#staff-chat`, `#content-plan`, `#pipeline-log`, `#mod-log` — staff only).
-- Roles: **Video Pings**, **Chapter Pings**, **Spoilers** are self-assigned by reacting on the message in `#pick-your-roles` (remove the reaction to drop it). **Admin**, **Moderator**, **Team** are staff roles.
+- Server layout around the bot: **START HERE** (`#welcome`, `#rules`, `#announcements`, `#pick-your-roles` — read-only), **RETOLD IN INK** (`#new-videos` read-only, `#series-suggestions` read-only suggestion list, `#suggestion-archive` read-only catalogue of every suggestion), **COMMUNITY** (`#general-chat`, `#theories`, `#recommendations`, `#fan-art-and-memes`), **SPOILERS** (`#spoiler-talk` — Spoilers role only), **MangaRecap** (bot-managed directory + series channels), **STAFF** (`#staff-chat`, `#content-plan`, `#pipeline-log`, `#mod-log` — staff only).
+- Suggestions: `/suggest` (users) or `add_suggestion` (agents) adds a series once to the list message in `#series-suggestions` (10 per page, emoji 1️⃣–🔟); people vote by reacting with its emoji. `#suggestion-archive` keeps the full catalogue. Status is only `New` or `Recapping`.
+- Roles: **Video Pings**, **Chapter Pings**, **Production Pings**, **Spoilers** are self-assigned by reacting on the message in `#pick-your-roles` (remove the reaction to drop it). **Admin**, **Moderator**, **Team** are staff roles.
 - State is kept by the hosted bot; you reach it only through the MCP tools.
 
 `series` arguments accept the series id (slug), title, or alias (case-insensitive, substring
@@ -78,6 +79,9 @@ fallback). Tool errors come back as MCP errors with the real message — read th
 | Series retired | `delete_series(series, delete_channel=true)` | Deletes channel + thread + rows, refreshes directory. **Irreversible — confirm with the creator first.** |
 | Rare one-off announcement | `post_embed(series, title, description?, url?, image_url?, fields?, color?)` | Posts a new embed in the series channel. Use sparingly; normal updates go through hub edits. `color`: `brand`/`info`/`success`/`warning`/`youtube` or `#hex`. |
 | Discord looks out of sync | `sync_channels()` | Ensures category/channels/threads/hub/directory exist and re-applies read-only overwrites. |
+| Community suggestions | `list_suggestions(status?)` | Suggested series with **live vote counts** (most voted first), notes, links, status. `status="New"` = untriaged queue; `"Recapping"` = picked. |
+| Add a suggestion (agent) | `add_suggestion(title, site?, kind?, url?, note?, suggested_by?)` | Same as `/suggest`: dedupes by title, returns the vote emoji + list link (or `duplicate: true` with the existing emoji). |
+| Suggestion picked for production | `set_suggestion_status(suggestion, "Recapping")` | Marks it `Recapping` on the list + archive and posts a production update in `#announcements` pinging **Production Pings** (once). Use `"New"` to undo. |
 | Sanity check | `get_status()`, `list_series()`, `get_series(series)`, `list_youtube_links(series?)`, `list_chapters(series, limit)` | Read-only. `get_series` returns `channel_url`, `banner_url`, `banner_panels`, `youtube_links` (with `thumbnail_url`), `latest_chapter`, `chapter_count`. |
 
 ## Rules of use

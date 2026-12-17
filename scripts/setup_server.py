@@ -47,6 +47,7 @@ MODERATE = 1 << 40
 BOT_NAME = "Manwha Maintainer"
 EMOJI_VIDEO = "\U0001F3AC"    # 🎬
 EMOJI_CHAPTER = "\U0001F4D6"  # 📖
+EMOJI_PRODUCTION = "\U0001F3A5"  # 🎥
 EMOJI_SPOILERS = "\U0001F648"  # 🙈
 
 CHAT_ALLOW = VIEW | SEND | READ | REACT | EMBED | ATTACH | CREATE_THREADS | SEND_THREADS
@@ -101,6 +102,7 @@ def main() -> None:
         ("Team", VIEW | SEND | READ | REACT | EMBED | ATTACH | CREATE_THREADS | SEND_THREADS, 0x1ABC9C, True, True),
         ("Video Pings", 0, 0xE67E22, False, True),
         ("Chapter Pings", 0, 0x9B59B6, False, True),
+        ("Production Pings", 0, 0xF1C40F, False, True),
         ("Spoilers", 0, 0x7F8C8D, False, False),
     ]
     for name, perms, color, hoist, mentionable in role_specs:
@@ -123,7 +125,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print("warn: could not raise the bot role:", exc)
         time.sleep(0.4)
-    order = [("Admin", 7), ("Moderator", 6), ("Team", 5), ("Video Pings", 4), ("Chapter Pings", 3), ("Spoilers", 2)]
+    order = [("Admin", 7), ("Moderator", 6), ("Team", 5), ("Video Pings", 4), ("Chapter Pings", 3), ("Production Pings", 2), ("Spoilers", 1)]
     fresh = {r["name"]: r for r in c.get(f"/guilds/{GUILD}/roles")}
     positions = [{"id": fresh[n]["id"], "position": p} for n, p in order if n in fresh]
     try:
@@ -222,8 +224,13 @@ def main() -> None:
 
     # --- RETOLD IN INK
     cat_ink = ensure_category("RETOLD IN INK", 1, None)
+    old_forum = find_channel(15, "series-suggestions")
+    if old_forum is not None:
+        c.req("DELETE", f"/channels/{old_forum['id']}")
+        print("removed old forum channel: series-suggestions")
     ch_new_videos = ensure_text("new-videos", cat_ink["id"], 0, "Every new recap + Short lands here (pings Video Pings)", overwrites_readonly_channel())
-    ensure_text("series-suggestions", cat_ink["id"], 1, "Suggest a series for a future recap", overwrites_open())
+    ensure_text("series-suggestions", cat_ink["id"], 1, "Vote on what gets recapped next — /suggest to add a series, react with its emoji to vote", overwrites_readonly_channel())
+    ensure_text("suggestion-archive", cat_ink["id"], 2, "Archive of every suggested series", overwrites_readonly_channel())
 
     # --- COMMUNITY (reuse the default "Text Channels" category + #general)
     default_cat = find_channel(4, "Text Channels")
@@ -317,6 +324,7 @@ def main() -> None:
             "React to this message to toggle a role — remove your reaction to drop it.\n\n"
             f"{EMOJI_VIDEO} **Video Pings** — pinged when a new recap or Short drops\n"
             f"{EMOJI_CHAPTER} **Chapter Pings** — pinged when a tracked series gets a new chapter\n"
+            f"{EMOJI_PRODUCTION} **Production Pings** — pinged when a suggested series enters production\n"
             f"{EMOJI_SPOILERS} **Spoilers** — unlocks <#{channels_now.get('spoiler-talk', '')}>"
         ),
         "color": 0x913FE2,
@@ -325,7 +333,7 @@ def main() -> None:
 
     post_once(ch_welcome["id"], "Welcome to Retold in Ink", welcome_embed)
     post_once(ch_rules["id"], "Rules", rules_embed)
-    post_once(ch_roles["id"], "Pick your roles", roles_embed, reactions=[EMOJI_VIDEO, EMOJI_CHAPTER, EMOJI_SPOILERS])
+    post_once(ch_roles["id"], "Pick your roles", roles_embed, reactions=[EMOJI_VIDEO, EMOJI_CHAPTER, EMOJI_PRODUCTION, EMOJI_SPOILERS])
 
     print("\nDone. Server layout:")
     for cat in sorted(c.get(f"/guilds/{GUILD}/channels"), key=lambda x: (x.get("position", 0), x["id"])):

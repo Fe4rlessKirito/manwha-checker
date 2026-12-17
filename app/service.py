@@ -18,6 +18,27 @@ from .sources import SOURCES, get_source, list_sources, resolve_source_name
 
 log = logging.getLogger("mangarecap.service")
 
+SUGGESTIONS_CHANNEL_NAME = "series-suggestions"
+SUGGESTION_ARCHIVE_CHANNEL_NAME = "suggestion-archive"
+SUGGESTION_STATUSES = ["New", "Recapping"]
+SUGGESTION_TYPE_TAGS = ["Manhwa", "Manga", "Manhua"]
+SUGGESTION_SITE_LABELS = {
+    "asura": "Asura Scans",
+    "mangasushi": "MangaSushi",
+    "weebcentral": "WeebCentral",
+    "other": "Other link",
+}
+PRODUCTION_PING_ROLE_NAME = "Production Pings"
+SUGGESTION_EMOJIS = [
+    "1\ufe0f\u20e3", "2\ufe0f\u20e3", "3\ufe0f\u20e3", "4\ufe0f\u20e3", "5\ufe0f\u20e3",
+    "6\ufe0f\u20e3", "7\ufe0f\u20e3", "8\ufe0f\u20e3", "9\ufe0f\u20e3", "\U0001F51F",
+]
+
+
+def _norm_emoji(value: str) -> str:
+    return (value or "").replace("\ufe0f", "").strip()
+
+
 COLOR_MAP = {
     "brand": embeds.BRAND,
     "info": embeds.INFO,
@@ -172,8 +193,15 @@ class BotService:
             guild = self._guild()
         except Exception:
             return None
-        ch = discord.utils.get(getattr(guild, "text_channels", None) or [], name=name)
-        return ch if isinstance(ch, discord.TextChannel) else None
+        return discord.utils.get(getattr(guild, "text_channels", None) or [], name=name)
+
+    def _forum_channel_by_name(self, name: str) -> discord.ForumChannel | None:
+        try:
+            guild = self._guild()
+        except Exception:
+            return None
+        ch = discord.utils.get(getattr(guild, "channels", None) or [], name=name)
+        return ch if isinstance(ch, discord.ForumChannel) else None
 
     def _ping_kwargs(self, role: Any) -> dict[str, Any]:
         if role is None:
@@ -877,6 +905,354 @@ class BotService:
             "directory_channel_id": directory.id,
             "series": synced,
         }
+
+    # ------------------------------------------------------------ suggestions
+    def _suggestions_channel(self) -> discord.TextChannel | None:
+        return self._text_channel_by_name(SUGGESTIONS_CHANNEL_NAME)
+
+    def _suggestion_vote_counts(self, message: discord.Message) -> dict[str, int]:
+        """normalized emoji -> votes (reaction count minus the bot's own seed reaction)."""
+        counts: dict[str, int] = {}
+        for r in getattr(message, "reactions", None) or []:
+            key = _norm_emoji(str(r.emoji))
+            counts[key] = max(0, int(r.count) - 1)
+        return counts
+
+    def _suggestion_page_embed(self, page: int, items: list[dict[str, Any]], counts: dict[str, int], total: int) -> discord.Embed:
+        lines: list[str] = []
+        for s in items:
+            emoji = SUGGESTION_EMOJIS[min(int(s.get("slot", 0)), len(SUGGESTION_EMOJIS) - 1)]
+            votes = counts.get(_norm_emoji(emoji), 0)
+            line = f"{emoji} **{s['title']}** — {votes} vote{'s' if votes != 1 else ''}"
+            if (s.get("status") or "New") != "New":
+                line += f" · {s['status']}"
+            lines.append(line)
+        title = "Series Suggestions" + (f" ({page + 1})" if page else "")
+        footer = f"use /suggest <series> to add one · react with its emoji to vote · {total} series suggested"
+        return embeds.build(title, "\n".join(lines) or "No suggestions yet — use /suggest.", color=embeds.INFO, footer=footer)
+
+    def _suggestion_page_items(self, page: int) -> list[dict[str, Any]]:
+        return [s for s in self.repo.list_suggestions() if int(s.get("page", 0)) == page]
+
+    async def _rebuild_suggestion_page(self, page: int) -> None:
+        channel = self._suggestions_channel()
+        if channel is None:
+            return
+        mid = self.repo.get_config(f"suggestion_page_msg:{page}")
+        if not mid:
+            return
+        try:
+            msg = await channel.fetch_message(int(mid))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+            return
+        items = self._suggestion_page_items(page)
+        if not items:
+            return
+        counts = self._suggestion_vote_counts(msg)
+        embed = self._suggestion_page_embed(page, items, counts, len(self.repo.list_suggestions()))
+        try:
+            await msg.edit(embed=embed)
+        except discord.HTTPException:
+            log.exception("Could not update suggestion page %s", page)
+
+    def schedule_suggestion_refresh(self, page: int) -> None:
+        """Debounced refresh after vote reactions settle."""
+        tasks: dict[int, asyncio.Task] = self.__dict__.setdefault("_suggestion_tasks", {})
+        old = tasks.get(page)
+        if old is not None and not old.done():
+            old.cancel()
+
+        async def worker() -> None:
+            try:
+                await asyncio.sleep(1.5)
+                await self._rebuild_suggestion_page(page)
+                await self.refresh_suggestion_archive()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Suggestion refresh failed for page %s", page)
+
+        tasks[page] = asyncio.create_task(worker(), name=f"suggestion-refresh-{page}")
+
+    async def handle_suggestion_reaction(self, payload: Any) -> None:
+        """Called from the bot for raw reaction add/remove; schedules a debounced list refresh."""
+        try:
+            channel = self._suggestions_channel()
+            if channel is None or payload.channel_id != channel.id:
+                return
+            if self.bot is not None and getattr(self.bot, "user", None) is not None and payload.user_id == self.bot.user.id:
+                return
+            emoji = _norm_emoji(str(payload.emoji))
+            if emoji not in {_norm_emoji(e) for e in SUGGESTION_EMOJIS}:
+                return
+            page: int | None = None
+            for p in range(0, 50):
+                mid = self.repo.get_config(f"suggestion_page_msg:{p}")
+                if mid and int(mid) == int(payload.message_id):
+                    page = p
+                    break
+            if page is None:
+                return
+            self.schedule_suggestion_refresh(page)
+        except Exception:
+            log.exception("Suggestion reaction handling failed")
+
+    async def _suggestion_rows_with_votes(self) -> list[dict[str, Any]]:
+        """All suggestions with live vote counts from the page messages' reactions."""
+        rows = self.repo.list_suggestions()
+        if not rows:
+            return []
+        channel = self._suggestions_channel()
+        counts_by_page: dict[int, dict[str, int]] = {}
+        if channel is not None:
+            for page in sorted({int(r.get("page", 0)) for r in rows}):
+                mid = self.repo.get_config(f"suggestion_page_msg:{page}")
+                if not mid:
+                    continue
+                try:
+                    msg = await channel.fetch_message(int(mid))
+                    counts_by_page[page] = self._suggestion_vote_counts(msg)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                    pass
+        guild_id = self.settings.guild_id
+        out: list[dict[str, Any]] = []
+        for s in rows:
+            page = int(s.get("page", 0))
+            slot = int(s.get("slot", 0))
+            emoji = SUGGESTION_EMOJIS[min(slot, len(SUGGESTION_EMOJIS) - 1)]
+            votes = counts_by_page.get(page, {}).get(_norm_emoji(emoji), 0)
+            mid = self.repo.get_config(f"suggestion_page_msg:{page}")
+            out.append(
+                {
+                    "id": s["id"],
+                    "title": s["title"],
+                    "status": s.get("status") or "New",
+                    "votes": votes,
+                    "emoji": emoji,
+                    "site": s.get("site") or "other",
+                    "kind": s.get("kind") or "",
+                    "url": s.get("url") or "",
+                    "note": s.get("note") or "",
+                    "suggested_by": s.get("author_name") or "",
+                    "created_at": s.get("created_at"),
+                    "page": page + 1,
+                    "list_url": f"https://discord.com/channels/{guild_id}/{channel.id}/{mid}" if channel is not None and mid else "",
+                }
+            )
+        out.sort(key=lambda x: (-x["votes"], x["title"].casefold()))
+        return out
+
+    async def refresh_suggestion_archive(self) -> None:
+        """Keep #suggestion-archive as a complete catalogue of every suggested series (edited in place)."""
+        channel = self._text_channel_by_name(SUGGESTION_ARCHIVE_CHANNEL_NAME)
+        if channel is None:
+            return
+        rows = await self._suggestion_rows_with_votes()
+        lines: list[str] = []
+        for s in sorted(rows, key=lambda x: x["title"].casefold()):
+            bits = [f"**{s['title']}**", s["status"], f"{s['votes']} vote{'s' if s['votes'] != 1 else ''}"]
+            bits.append(SUGGESTION_SITE_LABELS.get((s["site"] or "other").casefold(), "Other link"))
+            if s.get("kind"):
+                bits.append(s["kind"])
+            if s.get("suggested_by"):
+                bits.append(f"by {s['suggested_by']}")
+            if s.get("created_at"):
+                bits.append(str(s["created_at"])[:10])
+            lines.append("• " + " · ".join(bits))
+        chunks: list[str] = []
+        current = ""
+        for line in lines:
+            if len(current) + len(line) + 1 > 3800:
+                chunks.append(current)
+                current = ""
+            current += line + "\n"
+        if current.strip():
+            chunks.append(current)
+        if not chunks:
+            chunks = ["No suggestions yet — use /suggest in #series-suggestions."]
+        for i, chunk in enumerate(chunks):
+            key = f"suggestion_archive_msg:{i}"
+            embed = embeds.build("Suggestion Archive", chunk, color=embeds.MUTED, footer=f"every suggested series · {len(rows)} total")
+            mid = self.repo.get_config(key)
+            msg: discord.Message | None = None
+            if mid:
+                try:
+                    msg = await channel.fetch_message(int(mid))
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                    msg = None
+            try:
+                if msg is not None:
+                    await msg.edit(embed=embed)
+                else:
+                    sent = await channel.send(embed=embed)
+                    self.repo.set_config(key, str(sent.id))
+            except discord.HTTPException:
+                log.exception("Could not update suggestion archive message %s", i)
+        i = len(chunks)
+        while True:
+            key = f"suggestion_archive_msg:{i}"
+            mid = self.repo.get_config(key)
+            if not mid:
+                break
+            try:
+                old = await channel.fetch_message(int(mid))
+                await old.delete()
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                pass
+            self.repo.delete_config(key)
+            i += 1
+
+    async def create_suggestion(
+        self,
+        title: str,
+        site: str = "other",
+        kind: str | None = None,
+        url: str | None = None,
+        note: str = "",
+        author: Any = None,
+        author_name: str = "",
+    ) -> dict[str, Any]:
+        """Append a series to the community suggestion list (dedupe by title); seeds its vote reaction."""
+        channel = self._suggestions_channel()
+        if channel is None:
+            raise ValueError(
+                f"Suggestion channel #{SUGGESTIONS_CHANNEL_NAME} not found. Create it (read-only text channel) or run scripts/setup_server.py."
+            )
+        clean_title = " ".join((title or "").split())[:100]
+        if not clean_title:
+            raise ValueError("title is required")
+        existing = next((s for s in self.repo.list_suggestions() if s["title"].casefold() == clean_title.casefold()), None)
+        if existing is not None:
+            mid = self.repo.get_config(f"suggestion_page_msg:{int(existing.get('page', 0))}")
+            emoji = SUGGESTION_EMOJIS[min(int(existing.get("slot", 0)), len(SUGGESTION_EMOJIS) - 1)]
+            return {
+                "duplicate": True,
+                "id": existing["id"],
+                "title": existing["title"],
+                "emoji": emoji,
+                "status": existing.get("status") or "New",
+                "list_url": f"https://discord.com/channels/{self.settings.guild_id}/{channel.id}/{mid}" if mid else "",
+            }
+
+        rows = self.repo.list_suggestions()
+        if rows:
+            last_page = max(int(s.get("page", 0)) for s in rows)
+            on_last = [s for s in rows if int(s.get("page", 0)) == last_page]
+        else:
+            last_page, on_last = -1, []
+        if last_page < 0 or len(on_last) >= len(SUGGESTION_EMOJIS):
+            page, slot, new_page = last_page + 1, 0, True
+        else:
+            page, slot, new_page = last_page, len(on_last), False
+
+        sid = slugify(clean_title)
+        base, n = sid, 2
+        while any(s["id"] == sid for s in rows):
+            sid = f"{base}-{n}"
+            n += 1
+
+        clean_url = (url or "").strip()
+        if not clean_url.startswith(("http://", "https://")):
+            clean_url = ""
+        site_key = (site or "other").strip().casefold()
+        if site_key not in SUGGESTION_SITE_LABELS:
+            site_key = "other"
+        kind_clean = next((k for k in SUGGESTION_TYPE_TAGS if k.casefold() == (kind or "").strip().casefold()), "")
+        who_name = (getattr(author, "display_name", None) or getattr(author, "name", None) or author_name or "").strip()
+        self.repo.add_suggestion(
+            id=sid,
+            title=clean_title,
+            site=site_key,
+            kind=kind_clean,
+            url=clean_url,
+            note=(note or "").strip(),
+            author_id=str(getattr(author, "id", "") or ""),
+            author_name=who_name,
+            status="New",
+            page=page,
+            slot=slot,
+        )
+
+        emoji = SUGGESTION_EMOJIS[slot]
+        page_key = f"suggestion_page_msg:{page}"
+        total = len(rows) + 1
+        items = self._suggestion_page_items(page)
+        if new_page:
+            msg = await channel.send(embed=self._suggestion_page_embed(page, items, {}, total))
+            self.repo.set_config(page_key, str(msg.id))
+        else:
+            mid = self.repo.get_config(page_key)
+            if not mid:
+                msg = await channel.send(embed=self._suggestion_page_embed(page, items, {}, total))
+                self.repo.set_config(page_key, str(msg.id))
+            else:
+                msg = await channel.fetch_message(int(mid))
+                counts = self._suggestion_vote_counts(msg)
+                await msg.edit(embed=self._suggestion_page_embed(page, items, counts, total))
+        try:
+            await msg.add_reaction(emoji)
+        except discord.HTTPException:
+            log.exception("Could not seed vote reaction %s", emoji)
+        await self.refresh_suggestion_archive()
+        return {
+            "duplicate": False,
+            "id": sid,
+            "title": clean_title,
+            "emoji": emoji,
+            "page": page + 1,
+            "slot": slot + 1,
+            "list_url": f"https://discord.com/channels/{self.settings.guild_id}/{channel.id}/{msg.id}",
+        }
+
+    async def list_suggestions(self, status: str | None = None) -> list[dict[str, Any]]:
+        """List suggested series with live vote counts, most voted first."""
+        rows = await self._suggestion_rows_with_votes()
+        if status:
+            wanted = status.strip().casefold()
+            rows = [r for r in rows if r["status"].casefold() == wanted]
+        return rows
+
+    async def set_suggestion_status(self, suggestion: str, status: str) -> dict[str, Any]:
+        """Change a suggestion's status: New or Recapping. Recapping posts a production update (pings Production Pings)."""
+        desired = next((s for s in SUGGESTION_STATUSES if s.casefold() == (status or "").strip().casefold()), None)
+        if desired is None:
+            raise ValueError(f"status must be one of: {', '.join(SUGGESTION_STATUSES)}")
+        row = self.repo.get_suggestion(suggestion)
+        if row is None:
+            known = ", ".join(f"{s['title']} ({s['id']})" for s in self.repo.list_suggestions()[:25]) or "none"
+            raise ValueError(f"No suggestion matching {suggestion!r}. Known suggestions: {known}")
+        old_status = row.get("status") or "New"
+        self.repo.update_suggestion(row["id"], status=desired)
+        await self._rebuild_suggestion_page(int(row.get("page", 0)))
+        await self.refresh_suggestion_archive()
+        if desired == "Recapping" and old_status != "Recapping":
+            await self._post_production_update(row)
+        rows = await self._suggestion_rows_with_votes()
+        return next((r for r in rows if r["id"] == row["id"]), {"id": row["id"], "title": row["title"], "status": desired})
+
+    async def _post_production_update(self, row: dict[str, Any]) -> None:
+        try:
+            channel = self._text_channel_by_name("announcements") or self._text_channel_by_name("new-videos")
+            if channel is None:
+                return
+            channel_link = ""
+            series = self.repo.find_series(row["title"])
+            if series is not None and series.get("channel_id"):
+                channel_link = embeds.series_channel_url(self.settings.guild_id, series.get("channel_id")) or ""
+            desc = f"Suggested by **{row.get('author_name') or 'the community'}**"
+            if row.get("note"):
+                desc += f"\n{embeds.clip(row['note'], 500)}"
+            if channel_link:
+                desc += f"\n\n▶ [Series channel]({channel_link})"
+            embed = embeds.build(
+                f"Now in production: {row['title']}",
+                desc,
+                color=embeds.BRAND,
+                footer="Retold in Ink · production update",
+            )
+            await channel.send(embed=embed, **self._ping_kwargs(self._role_by_name(PRODUCTION_PING_ROLE_NAME)))
+        except Exception:
+            log.exception("Could not post production update for %s", row.get("id"))
 
     # ----------------------------------------------------------- chapter check
     async def _check_one(self, s: dict[str, Any], announce: bool) -> dict[str, Any]:

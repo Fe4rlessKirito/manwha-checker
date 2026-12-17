@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS config (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    site TEXT NOT NULL DEFAULT 'other',
+    kind TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    author_id TEXT NOT NULL DEFAULT '',
+    author_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'New',
+    page INTEGER NOT NULL DEFAULT 0,
+    slot INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 SERIES_COLUMNS = {
@@ -242,6 +257,64 @@ class Repo:
             self._conn.execute("DELETE FROM chapters WHERE series_id=?", (series_id,))
             self._conn.commit()
         return cur.rowcount > 0
+
+    # ------------------------------------------------------------ suggestions
+    SUGGESTION_COLUMNS = {"title", "site", "kind", "url", "note", "author_id", "author_name", "status", "page", "slot"}
+
+    def list_suggestions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT rowid AS _seq, * FROM suggestions ORDER BY page ASC, slot ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_suggestion(self, query: str) -> dict[str, Any] | None:
+        q = (query or "").strip()
+        if not q:
+            return None
+        lowered = q.casefold()
+        rows = self.list_suggestions()
+        for s in rows:
+            if s["id"].casefold() == lowered or s["title"].casefold() == lowered:
+                return s
+        for s in rows:
+            if lowered in s["title"].casefold():
+                return s
+        return None
+
+    def add_suggestion(
+        self,
+        *,
+        id: str,
+        title: str,
+        site: str = "other",
+        kind: str = "",
+        url: str = "",
+        note: str = "",
+        author_id: str = "",
+        author_name: str = "",
+        status: str = "New",
+        page: int = 0,
+        slot: int = 0,
+    ) -> dict[str, Any]:
+        now = now_iso()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO suggestions (id, title, site, kind, url, note, author_id, author_name, status, page, slot, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (id, title, site, kind, url, note, author_id, author_name, status, int(page), int(slot), now),
+            )
+            self._conn.commit()
+        return self.get_suggestion(id)  # type: ignore[return-value]
+
+    def update_suggestion(self, suggestion_id: str, **fields: Any) -> dict[str, Any] | None:
+        updates = {k: v for k, v in fields.items() if k in self.SUGGESTION_COLUMNS and v is not None}
+        if updates:
+            cols = ", ".join(f"{k}=?" for k in updates)
+            with self._lock:
+                self._conn.execute(f"UPDATE suggestions SET {cols} WHERE id=?", (*updates.values(), suggestion_id))
+                self._conn.commit()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone()
+        return _row(row)
 
     # ------------------------------------------------------------ youtube links
     def get_youtube_by_url(self, series_id: str, video_url: str) -> dict[str, Any] | None:

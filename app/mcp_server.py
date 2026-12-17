@@ -280,6 +280,46 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         """List YouTube links (for one series if given, otherwise all)."""
         return service.list_youtube_links(series)
 
+    # ------------------------------------------------------------- suggestions
+    @server.tool()
+    @_tool_errors
+    async def add_suggestion(
+        title: str,
+        site: str = "other",
+        kind: str = "",
+        url: str = "",
+        note: str = "",
+        suggested_by: str = "",
+    ) -> dict[str, Any]:
+        """Add a series to the community suggestions list (same as /suggest). Dedupes by title.
+
+        site: asura | mangasushi | weebcentral | other. kind: Manhwa | Manga | Manhua.
+        Returns the assigned vote emoji + list message link, or duplicate=true with the existing emoji.
+        """
+        return await service.create_suggestion(
+            title=title, site=site, kind=kind, url=url, note=note, author_name=suggested_by or "agent"
+        )
+
+    @server.tool()
+    @_tool_errors
+    async def list_suggestions(status: str | None = None) -> list[dict[str, Any]]:
+        """List community-suggested series with live vote counts (most voted first).
+
+        Fields: id, title, status, votes, emoji, site, kind, url, note, suggested_by, created_at, page, list_url.
+        status filter: "New" (untriaged) or "Recapping" (picked / in production); omit for all.
+        """
+        return await service.list_suggestions(status)
+
+    @server.tool()
+    @_tool_errors
+    async def set_suggestion_status(suggestion: str, status: str) -> dict[str, Any]:
+        """Set a suggestion's status: "New" or "Recapping".
+
+        suggestion: suggestion id or title. Switching to "Recapping" marks it on the list + archive and
+        posts a production update in #announcements pinging the Production Pings role (once).
+        """
+        return await service.set_suggestion_status(suggestion, status)
+
     # ---------------------------------------------------------------- chapters
     @server.tool()
     @_tool_errors
