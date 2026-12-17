@@ -4,7 +4,7 @@ Discord bot + remote MCP server for MangaRecap.
 
 - **One text channel per manhwa/manga**, auto-created and kept in sync, **read-only for @everyone** (the bot posts embeds) with a public **`chat` thread** for people to discuss the series.
 - **Series Directory channel** (also read-only) with a hyperlink to every series channel (plus source + latest YouTube link).
-- **Pinned hub embed** in each series channel: description, cover, source link, latest chapter, all YouTube links with the chapters they cover.
+- **Pinned hub message** in each series channel (stacked embeds): **banner** at top (agent-set `banner_url`, or composed from 2–6 panel image URLs by the bot), then **TITLE**, **TOTAL CHAPTERS**, **COVERED CHAPTERS**, then one card per video: hyperlinked title, thumbnail (auto YouTube thumb or custom), chapters covered.
 - **YouTube link tracking**: agents add/edit/remove videos and the chapters covered; the bot updates the hub + directory and posts an embed alert.
 - **Latest-chapter checks** using Hakuneko-style source adapters ported to Python (Asura Scans first; generic WordPress Mangastream theme too). New chapters are announced as embeds; the first check records a silent baseline.
 - **Remote MCP server** (Streamable HTTP, Bearer auth) so AI agents can do all of the above.
@@ -103,11 +103,12 @@ curl -sS -H "Authorization: Bearer $MCP_TOKEN" \
 |---|---|
 | `list_series()` | All series: channel link, latest chapter, YouTube links |
 | `get_series(series)` | One series by id / title / alias |
-| `create_series(title, slug?, description?, source_site?, source_url?, cover_url?, aliases?, status?)` | Registers a series, creates its channel, refreshes hub + directory |
-| `update_series(series, ...)` | Edit title/description/source/cover/aliases/status; refreshes embeds |
+| `create_series(title, slug?, description?, source_site?, source_url?, cover_url?, banner_url?, banner_panels?, aliases?, status?)` | Registers a series, creates its channel, refreshes hub + directory |
+| `update_series(series, ...)` | Edit title/description/source/cover/banner/aliases/status; refreshes hub + directory |
+| `set_banner(series, banner_url?, banner_panels?)` | Set the hub banner: one image URL, or 2–6 panel image URLs composed into a 1280×320 banner; neither clears it |
 | `delete_series(series, delete_channel=true)` | Removes series (and its channel by default) |
-| `add_youtube_link(series, video_url, title?, chapters_covered?, description?, published_at?, announce=true)` | Upserts a video + chapters covered; updates hub/directory; posts alert embed |
-| `update_youtube_link(series, video_url, title?, chapters_covered?, ...)` | Edit an existing video link |
+| `add_youtube_link(series, video_url, title?, chapters_covered?, thumbnail_url?, description?, published_at?, announce=true)` | Upserts a video + chapters covered; thumbnail auto-derived for YouTube links or overridden; updates hub/directory; posts alert embed |
+| `update_youtube_link(series, video_url, title?, chapters_covered?, thumbnail_url?, ...)` | Edit an existing video link (pass `thumbnail_url=""` to re-derive the YouTube thumb) |
 | `remove_youtube_link(series, video_url)` | Remove a video link |
 | `list_youtube_links(series?)` | All links, or for one series |
 | `check_latest_chapters(series?, announce=true)` | Fetch latest chapters from the source; first run = silent baseline, later new chapters = embed alert |
@@ -177,12 +178,16 @@ Use the matching Hakuneko connector in `third_party/hakuneko/src/web/mjs/connect
 
 For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). The category, directory and series channels are **read-only for @everyone** (`READ_ONLY_CHANNELS=1`, default): everyone can view them but only the bot — plus any role id in `ACCESS_ROLE_ID` — can post. Each series channel gets one public thread named **`chat`** (kept unarchived on sync) where everyone who can view the channel can talk about the series. Inside the channel:
 
-- **Pinned hub embed** (edited in place): title, description, cover thumbnail, **Source**, **Latest chapter**, **YouTube** (all videos as hyperlinks with chapters covered).
+- **Pinned hub message** — one message, stacked embeds (max 10):
+  1. **Banner** embed — the series `banner_url` image, or a 1280×320 PNG composed by the bot from `banner_panels` (attached as `attachment://banner.png`). Skipped if no banner is set.
+  2. **Info** embed — `TITLE` (links to the source), description, **Total chapters** (recorded chapter count), **Covered chapters** (union of every video's `chapters_covered` parsed into count + ranges, e.g. `41 of 42 chapters covered · 1–41`).
+  3. **Video cards** (one embed each, as many as fit in the 10-embed message): title hyperlinked to the video URL, thumbnail (auto `i.ytimg.com/vi/<id>/hqdefault.jpg` for YouTube links unless `thumbnail_url` is set), field **Chapters covered**. Overflow shows `+N more on YouTube`.
+  The hub is **reposted** on every change: the old copy (and any duplicate with the same footer marker) is deleted, the fresh message is sent and pinned, and Discord's "pinned a message" system notice is deleted too.
 - **Chapter alert embeds** when new chapters are found.
 - **YouTube alert embeds** when a link is added.
 - Anything agents post via `post_embed`.
 
-The **#series-directory** channel holds one embed listing every series with a clickable link to its channel, plus `Read` (source) and `YouTube` links. It is edited in place and re-pinned if needed.
+The **#series-directory** channel holds one embed listing every series with a clickable link to its channel, plus `Read` (source) and `YouTube` links. It is also replaced (delete + repost + pin) on every change, so the directory and hubs always sit at the bottom of their channels.
 
 State lives in SQLite: `data/bot.db` (override with `DB_PATH`). Tables: `series`, `youtube_links`, `chapters`, `config` (category/directory/message ids, pinned message ids). Keep that file persistent when hosting.
 

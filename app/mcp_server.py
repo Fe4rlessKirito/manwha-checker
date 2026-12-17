@@ -133,11 +133,17 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         source_site: str | None = None,
         source_url: str | None = None,
         cover_url: str | None = None,
+        banner_url: str | None = None,
+        banner_panels: list[str] | None = None,
         aliases: list[str] | None = None,
         status: str = "active",
     ) -> dict[str, Any]:
         """Register a series. Creates its Discord channel (if missing), refreshes the directory and pinned hub.
 
+        Hub layout: banner image -> title -> Total chapters -> Covered chapters -> one embed per video
+        (title link, thumbnail, chapters covered).
+        banner_url: one image URL used as the hub banner (e.g. made by the agent with image generation).
+        banner_panels: 2-6 panel image URLs; the bot composes them into a 1280x320 banner automatically.
         source_site examples: "asura" (asurascans.com), "wordpress_mangastream" (generic theme),
         or omit it and set source_url - the adapter is inferred from the domain.
         """
@@ -148,6 +154,8 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
             source_site=source_site,
             source_url=source_url,
             cover_url=cover_url,
+            banner_url=banner_url,
+            banner_panels=banner_panels,
             aliases=aliases,
             status=status,
         )
@@ -161,10 +169,16 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         source_site: str | None = None,
         source_url: str | None = None,
         cover_url: str | None = None,
+        banner_url: str | None = None,
+        banner_panels: list[str] | None = None,
         aliases: list[str] | None = None,
         status: str | None = None,
     ) -> dict[str, Any]:
-        """Update fields on an existing series and refresh its hub embed + directory."""
+        """Update fields on an existing series and refresh its hub message + directory.
+
+        For the hub banner pass either banner_url (one image) or banner_panels (2-6 panel image URLs
+        composed into a wide banner); passing a non-empty one clears the other.
+        """
         return await service.update_series(
             series,
             title=title,
@@ -172,9 +186,26 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
             source_site=source_site,
             source_url=source_url,
             cover_url=cover_url,
+            banner_url=banner_url,
+            banner_panels=banner_panels,
             aliases=aliases,
             status=status,
         )
+
+    @server.tool()
+    @_tool_errors
+    async def set_banner(
+        series: str,
+        banner_url: str | None = None,
+        banner_panels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Set the series hub banner and repost the hub.
+
+        Use banner_url for a finished banner image (e.g. an image the agent generated), or banner_panels
+        with 2-6 panel/crop image URLs and the bot composes a 1280x320 banner from them.
+        Call with neither argument to clear the banner.
+        """
+        return await service.set_banner(series, banner_url=banner_url, banner_panels=banner_panels)
 
     @server.tool()
     @_tool_errors
@@ -190,20 +221,23 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         video_url: str,
         title: str = "",
         chapters_covered: str = "",
+        thumbnail_url: str | None = None,
         description: str = "",
         published_at: str | None = None,
         announce: bool = True,
     ) -> dict[str, Any]:
         """Attach a YouTube video to a series (with the chapters it covers).
 
-        Upserts by (series, video_url). Refreshes the hub and posts an embed alert in the
-        series channel when announce=True.
+        Upserts by (series, video_url). Refreshes the hub (video card: title link, thumbnail,
+        chapters covered) and posts an embed alert in the series channel when announce=True.
+        thumbnail_url is optional - YouTube thumbnails are derived automatically when possible.
         """
         return await service.add_youtube_link(
             series,
             video_url,
             title=title,
             chapters_covered=chapters_covered,
+            thumbnail_url=thumbnail_url,
             description=description,
             published_at=published_at,
             announce=announce,
@@ -216,15 +250,20 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         video_url: str,
         title: str | None = None,
         chapters_covered: str | None = None,
+        thumbnail_url: str | None = None,
         description: str | None = None,
         published_at: str | None = None,
     ) -> dict[str, Any]:
-        """Edit an existing YouTube link (match by video_url) and refresh the hub."""
+        """Edit an existing YouTube link (match by video_url) and refresh the hub.
+
+        Pass thumbnail_url to override the video thumbnail; an empty string re-derives the YouTube default.
+        """
         return await service.update_youtube_link(
             series,
             video_url,
             title=title,
             chapters_covered=chapters_covered,
+            thumbnail_url=thumbnail_url,
             description=description,
             published_at=published_at,
         )

@@ -25,18 +25,21 @@ _ids = iter(range(1000, 9999))
 
 
 class FakeMessage:
-    def __init__(self, embed):
+    def __init__(self, embed=None, embeds=None):
         self.id = next(_ids)
-        self.embed = embed
-        self.embeds = [embed] if embed is not None else []
+        self.embeds = list(embeds) if embeds else ([embed] if embed is not None else [])
+        self.embed = self.embeds[0] if self.embeds else None
         self.edits = []
         self.pinned = False
         self.deleted = False
         self.type = None
 
-    async def edit(self, embed=None):
-        self.embed = embed
-        self.embeds = [embed] if embed is not None else []
+    async def edit(self, embed=None, embeds=None):
+        if embeds is not None:
+            self.embeds = list(embeds)
+        elif embed is not None:
+            self.embeds = [embed]
+        self.embed = self.embeds[0] if self.embeds else None
         self.edits.append(embed)
         return self
 
@@ -79,8 +82,8 @@ class FakeChannel:
         self.threads.append(th)
         return th
 
-    async def send(self, embed=None, **kwargs):
-        msg = FakeMessage(embed)
+    async def send(self, embed=None, embeds=None, files=None, **kwargs):
+        msg = FakeMessage(embed=embed, embeds=embeds)
         self.sent.append(msg)
         self.messages[msg.id] = msg
         return msg
@@ -172,6 +175,7 @@ async def main() -> None:
             source_url=SERIES_URL,
             aliases=["Regressor"],
             cover_url="https://cdn.asurascans.com/asura-images/covers/a-regressors-tale-of-cultivation.0f6de5.webp",
+            banner_url="https://example.com/banner.png",
         )
         print("created:", view["id"], "| channel:", view["channel_url"], "| site:", view["source_site"])
         assert view["source_site"] == "asura"
@@ -182,9 +186,23 @@ async def main() -> None:
         d = directory_msg.embed.to_dict()
         assert "https://discord.com/channels/42/" in d["description"]
         assert "A Regressor" in d["description"]
-        hub = ch.sent[0].embed.to_dict()
-        assert hub["title"] == "A Regressor's Tale of Cultivation"
-        assert any(f["name"] == "Source" for f in hub["fields"])
+        def hub_parts(msg):
+            """Return (banner_embed_dict_or_None, info_embed_dict, [video_embed_dicts])."""
+            dicts = [e.to_dict() for e in msg.embeds]
+            info = next(
+                d for d in dicts
+                if "· hub ·" in ((d.get("footer") or {}).get("text") or "")
+            )
+            videos = [d for d in dicts if d.get("url") and d is not info and "thumbnail" in d]
+            banner = next((d for d in dicts if d.get("image")), None)
+            return banner, info, videos
+
+        banner, info, videos = hub_parts(ch.sent[0])
+        assert banner and banner["image"]["url"] == "https://example.com/banner.png"
+        assert info["title"] == "A Regressor's Tale of Cultivation"
+        assert [f["name"] for f in info["fields"]] == ["Total chapters", "Covered chapters"]
+        assert info["fields"][0]["value"] == "—" and info["fields"][1]["value"] == "—"
+        assert videos == []
         assert len(ch.threads) == 1 and ch.threads[0].name == "chat"
         assert repo.get_config(f"chat_thread_id:{view['id']}") == str(ch.threads[0].id)
         assert len(ch.threads[0].sent) == 1 and "chat" in (ch.threads[0].sent[0].embed.to_dict().get("title") or "").lower()
@@ -196,14 +214,20 @@ async def main() -> None:
         latest = res["latest"]
         print("baseline:", res["fetched"], "chapters; latest:", latest["number"], latest["title"])
         assert latest["number"] == "42"
-        hub = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed.to_dict()
-        assert "Chapter 42" in next(f["value"] for f in hub["fields"] if f["name"] == "Latest chapter")
+        banner, info, videos = hub_parts(ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))])
+        assert info["fields"][0]["value"] == "42"
+        assert info["fields"][1]["value"] == "—"
         assert not any(
-            (m.embed.to_dict().get("title") or "").startswith("New chapter") for m in ch.live()
+            any((e.to_dict().get("title") or "").startswith("New chapter") for e in m.embeds)
+            for m in ch.live()
         ), "baseline must not post a chapter alert"
         # repost semantics: the first hub was replaced (deleted) by a fresh pinned hub
         assert ch.sent[0].deleted is True and ch.sent[0].pinned is True
-        hubs_live = [m for m in ch.live() if "· hub ·" in (m.embed.to_dict().get("footer") or {}).get("text", "")]
+
+        def is_hub(m):
+            return any("· hub ·" in ((e.to_dict().get("footer") or {}).get("text") or "") for e in m.embeds)
+
+        hubs_live = [m for m in ch.live() if is_hub(m)]
         assert len(hubs_live) == 1 and hubs_live[0].pinned is True
         print("hub repost (delete old + pin new): OK")
 
@@ -218,11 +242,33 @@ async def main() -> None:
         assert yt["created"] is True
         assert ch.sent[-1].embed.to_dict()["color"] == 0xFF0033
         assert "Chapters 1–41" in str(ch.sent[-1].embed.to_dict())
-        hub = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed.to_dict()
-        assert any(f["name"] == "YouTube" and "Chapters 1–41" in f["value"] for f in hub["fields"])
+        banner, info, videos = hub_parts(ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))])
+        covered = info["fields"][1]["value"]
+        assert "41" in covered and "1–41" in covered, covered
+        assert len(videos) == 1
+        v = videos[0]
+        assert v["title"] == "A Regressor's Tale of Cultivation — Full Recap"
+        assert v["url"] == "https://youtu.be/abc123XYZ"
+        assert v["thumbnail"]["url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
+        assert v["fields"][0]["name"] == "Chapters covered" and v["fields"][0]["value"] == "Chapters 1–41"
         directory_msg = directory.messages[int(repo.get_config("directory_message_id"))]
         assert "youtu.be/abc123XYZ" in directory_msg.embed.to_dict()["description"]
-        print("youtube add + hub/directory refresh: OK")
+        print("youtube add + hub (banner/title/covered/video card) + directory refresh: OK")
+
+        # 3b. banner from panel URLs gets composed and attached
+        composed = await service.set_banner(
+            "Regressor",
+            banner_panels=[
+                "https://cdn.asurascans.com/asura-images/covers/a-regressors-tale-of-cultivation.0f6de5.webp",
+                "https://cdn.asurascans.com/asura-images/banners/a-regressors-tale-of-cultivation.jpg",
+            ],
+        )
+        assert composed["banner_panels"] and composed["banner_url"] == ""
+        banner_dir = settings.db_path.parent / "banners"
+        pngs = list(banner_dir.glob("*.png"))
+        assert len(pngs) == 1 and pngs[0].stat().st_size > 1000
+        print("banner composition from panels: OK", pngs[0].name)
+        await service.set_banner("Regressor", banner_url="https://example.com/banner.png")
 
         # 4. update + list + remove
         upd = await service.update_youtube_link("Regressor", "https://youtu.be/abc123XYZ", chapters_covered="Chapters 1–42")
@@ -267,7 +313,7 @@ async def main() -> None:
         def alerts():
             return [
                 m for m in ch.live()
-                if (m.embed.to_dict().get("title") or "").startswith("New chapter")
+                if any((e.to_dict().get("title") or "").startswith("New chapter") for e in m.embeds)
             ]
 
         real_get_source = service_module.get_source
@@ -280,14 +326,14 @@ async def main() -> None:
             assert "https://asurascans.com/x/44" in json.dumps(alert)
             res3 = await service.check_latest_chapters("Regressor")
             assert res3["new"] == [] and len(alerts()) == 1, "must not re-announce"
-            live_hubs = [m for m in ch.live() if "· hub ·" in (m.embed.to_dict().get("footer") or {}).get("text", "")]
+            live_hubs = [m for m in ch.live() if is_hub(m)]
             assert len(live_hubs) == 1, "only one live hub at a time"
             print("new chapter alert + no-repeat + single live hub: OK")
         finally:
             service_module.get_source = real_get_source
 
         # 6b. orphan/duplicate pinned embeds with the marker are cleaned up on refresh
-        dup = await ch.send(embed=ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed)
+        dup = await ch.send(embeds=list(ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embeds))
         await dup.pin()
         # the real hub message is tracked; dup is not. Next refresh must delete dup.
         await service.sync_channels()

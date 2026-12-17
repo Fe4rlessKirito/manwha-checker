@@ -4,11 +4,14 @@ import asyncio
 import logging
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import discord
 
 from . import embeds
+from .banner import compose_banner
 from .config import Settings
 from .db import Repo, now_iso
 from .sources import SOURCES, get_source, list_sources, resolve_source_name
@@ -69,11 +72,76 @@ def _yt_view(y: dict[str, Any]) -> dict[str, Any]:
         "video_url": y.get("video_url"),
         "title": y.get("title") or "",
         "chapters_covered": y.get("chapters_covered") or "",
+        "thumbnail_url": y.get("thumbnail_url") or youtube_thumbnail(y.get("video_url") or ""),
         "description": y.get("description") or "",
         "published_at": y.get("published_at"),
         "added_at": y.get("added_at"),
         "updated_at": y.get("updated_at"),
     }
+
+
+def youtube_thumbnail(video_url: str) -> str:
+    """Best-effort YouTube thumbnail from a watch / youtu.be / shorts / embed / live URL."""
+    if not video_url:
+        return ""
+    try:
+        u = urlparse(video_url)
+    except ValueError:
+        return ""
+    host = (u.hostname or "").lower()
+    vid = ""
+    if host in {"youtu.be", "www.youtu.be"}:
+        vid = u.path.strip("/").split("/")[0]
+    elif "youtube.com" in host:
+        if u.path == "/watch":
+            vid = parse_qs(u.query).get("v", [""])[0]
+        else:
+            parts = [p for p in u.path.strip("/").split("/") if p]
+            if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live", "v"}:
+                vid = parts[1]
+    if re.fullmatch(r"[A-Za-z0-9_-]{6,}", vid or ""):
+        return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+    return ""
+
+
+def covered_summary(links: list[dict[str, Any]], total: int) -> str:
+    """Combine every video's chapters_covered text into a count + compressed ranges."""
+    covered: set[int] = set()
+    texts: list[str] = []
+    for y in links:
+        text = (y.get("chapters_covered") or "").strip()
+        if not text:
+            continue
+        texts.append(text)
+        for m in re.finditer(r"(\d+)\s*(?:[-‑–—]|to|through)\s*(\d+)", text, re.I):
+            a, b = int(m.group(1)), int(m.group(2))
+            if a <= b and b - a <= 2000:
+                covered.update(range(a, b + 1))
+        stripped = re.sub(r"(\d+)\s*(?:[-‑–—]|to|through)\s*(\d+)", " ", text, flags=re.I)
+        for m in re.finditer(r"\b(\d+)\b", stripped):
+            n = int(m.group(1))
+            if n <= 5000:
+                covered.add(n)
+    if covered:
+        nums = sorted(covered)
+        ranges: list[str] = []
+        start = prev = nums[0]
+        for n in nums[1:]:
+            if n == prev + 1:
+                prev = n
+                continue
+            ranges.append(str(start) if start == prev else f"{start}–{prev}")
+            start = prev = n
+        ranges.append(str(start) if start == prev else f"{start}–{prev}")
+        range_text = ", ".join(ranges)
+        if total:
+            head = f"**{len(covered)}** of **{total}** chapters covered"
+        else:
+            head = f"**{len(covered)}** chapter(s) covered"
+        return embeds.clip(head + f"\n{range_text}", 1024)
+    if texts:
+        return embeds.clip("; ".join(texts), 1024)
+    return "—"
 
 
 class BotService:
@@ -115,6 +183,8 @@ class BotService:
             "source_site": s.get("source_site") or "",
             "source_url": s.get("source_url") or "",
             "cover_url": s.get("cover_url") or "",
+            "banner_url": s.get("banner_url") or "",
+            "banner_panels": s.get("banner_panels") or [],
             "aliases": s.get("aliases") or [],
             "status": s.get("status") or "active",
             "channel_id": ch_id,
@@ -286,10 +356,11 @@ class BotService:
         self,
         channel: discord.TextChannel,
         config_key: str,
-        embed: discord.Embed,
+        embeds_list: list[discord.Embed],
         marker: str,
+        files: list[discord.File] | None = None,
     ) -> discord.Message:
-        """Replace-by-repost: delete the previous copy/copies, then send + pin a fresh embed.
+        """Replace-by-repost: delete the previous copy/copies, then send + pin a fresh message.
 
         marker is a footer fragment (" · hub · " / " · directory · ") used to find and
         remove stale copies even when the DB has no stored message id (fresh DB,
@@ -308,6 +379,14 @@ class BotService:
                 pass
 
         bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+
+        def has_marker(message: discord.Message) -> bool:
+            for e in getattr(message, "embeds", None) or []:
+                footer = e.footer.text if getattr(e, "footer", None) else ""
+                if footer and marker in footer:
+                    return True
+            return False
+
         candidates: list[discord.Message] = []
         try:
             candidates.extend(await channel.pins())
@@ -323,8 +402,7 @@ class BotService:
                 continue
             if bot_id is not None and m.author.id != bot_id:
                 continue
-            footer = (m.embeds[0].footer.text if m.embeds[0].footer else "") or ""
-            if marker in footer:
+            if has_marker(m):
                 stale.append(m)
                 seen.add(m.id)
 
@@ -334,7 +412,10 @@ class BotService:
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 log.warning("Could not delete stale embed %s in #%s", old.id, channel.name)
 
-        msg = await channel.send(embed=embed)
+        if files:
+            msg = await channel.send(embeds=embeds_list, files=files)
+        else:
+            msg = await channel.send(embeds=embeds_list)
         try:
             await msg.pin(reason="MangaRecap pinned embed")
         except (discord.Forbidden, discord.HTTPException) as exc:
@@ -368,58 +449,76 @@ class BotService:
         footer = f"MangaRecap · directory · {len(series_list)} series · synced {now_iso()}"
         return embeds.build("Series Directory", desc, color=embeds.BRAND, footer=footer)
 
-    def _hub_embed(self, s: dict[str, Any]) -> discord.Embed:
+    def _hub_embeds(self, s: dict[str, Any], banner_path: Path | None = None) -> list[discord.Embed]:
+        """Hub layout (one message, up to 10 stacked embeds):
+        [banner image] -> info (title, Total chapters, Covered chapters) -> one embed per video
+        (title = hyperlink, thumbnail, chapters covered)."""
+        out: list[discord.Embed] = []
+        src = s.get("source_url") or None
+
+        if banner_path is not None:
+            banner = discord.Embed(color=embeds.BRAND, url=src)
+            banner.set_image(url="attachment://banner.png")
+            out.append(banner)
+        elif s.get("banner_url"):
+            banner = discord.Embed(color=embeds.BRAND, url=src)
+            banner.set_image(url=s["banner_url"])
+            out.append(banner)
+
         yt = self.repo.list_youtube(s["id"])
-        latest = self.repo.latest_chapter(s["id"])
-        fields: list[dict[str, Any]] = []
-        src = s.get("source_url")
-        if src:
-            label = s.get("source_site") or "Read here"
-            fields.append(embeds.field("Source", f"[{label}]({src})"))
-        else:
-            fields.append(embeds.field("Source", "—"))
-
-        if latest:
-            label = _chapter_label(latest)
-            value = f"[{label}]({latest['url']})" if latest.get("url") else label
-        else:
-            value = "—"
-        fields.append(embeds.field("Latest chapter", value))
-
-        if yt:
-            lines = []
-            for y in yt[:8]:
-                t = y.get("title") or y["video_url"]
-                line = f"[{t}]({y['video_url']})"
-                if y.get("chapters_covered"):
-                    line += f" — {y['chapters_covered']}"
-                lines.append(line)
-            if len(yt) > 8:
-                lines.append(f"+{len(yt) - 8} more")
-            fields.append(embeds.field("YouTube", "\n".join(lines)))
-        elif self.settings.default_youtube_url:
-            fields.append(embeds.field("YouTube", f"[Channel]({self.settings.default_youtube_url})"))
-
-        return embeds.build(
+        total = self.repo.count_chapters(s["id"])
+        info = embeds.build(
             s["title"],
             s.get("description") or "",
-            url=src or None,
+            url=src,
             color=embeds.BRAND,
-            fields=fields,
-            thumbnail_url=s.get("cover_url") or None,
+            fields=[
+                embeds.field("Total chapters", str(total) if total else "—", inline=False),
+                embeds.field("Covered chapters", covered_summary(yt, total), inline=False),
+            ],
             footer="MangaRecap · hub · pinned",
         )
+        out.append(info)
+
+        max_videos = max(0, 10 - len(out))
+        videos = yt[:max_videos]
+        for y in videos:
+            v = embeds.build(
+                y.get("title") or y["video_url"],
+                "",
+                url=y["video_url"],
+                color=embeds.YOUTUBE,
+                fields=[embeds.field("Chapters covered", y.get("chapters_covered") or "—", inline=False)],
+            )
+            thumb = y.get("thumbnail_url") or youtube_thumbnail(y.get("video_url") or "")
+            if thumb:
+                v.set_thumbnail(url=thumb)
+            out.append(v)
+        hidden = len(yt) - len(videos)
+        if hidden > 0:
+            info.add_field(name="More videos", value=embeds.clip(f"+{hidden} more on YouTube", 1024), inline=False)
+        return out
 
     async def _refresh_hub_locked(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_series_channel(s, category)
         await self._ensure_chat_thread(s, ch)
-        await self._upsert_message(ch, f"hub_message_id:{s['id']}", self._hub_embed(s), " · hub · ")
+        banner_path: Path | None = None
+        panels = s.get("banner_panels") or []
+        if panels:
+            try:
+                banner_path = await compose_banner(panels, self.settings.db_path.parent / "banners", s["id"])
+            except Exception:
+                log.exception("Could not compose banner for %s; falling back to banner_url/none", s["id"])
+                banner_path = None
+        embeds_list = self._hub_embeds(s, banner_path)
+        files = [discord.File(banner_path, filename="banner.png")] if banner_path is not None else None
+        await self._upsert_message(ch, f"hub_message_id:{s['id']}", embeds_list, " · hub · ", files=files)
         return ch
 
     async def _refresh_directory_locked(self, category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_directory_channel(category)
         series_list = self.repo.list_series(include_inactive=False)
-        await self._upsert_message(ch, "directory_message_id", self._directory_embed(series_list), " · directory · ")
+        await self._upsert_message(ch, "directory_message_id", [self._directory_embed(series_list)], " · directory · ")
         return ch
 
     # ---------------------------------------------------------- public reads
@@ -466,6 +565,8 @@ class BotService:
         source_site: str | None = None,
         source_url: str | None = None,
         cover_url: str | None = None,
+        banner_url: str | None = None,
+        banner_panels: list[str] | None = None,
         aliases: list[str] | None = None,
         status: str = "active",
     ) -> dict[str, Any]:
@@ -476,6 +577,7 @@ class BotService:
         if self.repo.get_series(series_id):
             raise ValueError(f"Series {series_id!r} already exists. Use update_series() instead.")
         site = resolve_source_name(source_site, source_url) or (source_site or "").strip()
+        panels = [str(u).strip() for u in (banner_panels or []) if str(u).strip()]
         s = self.repo.create_series(
             id=series_id,
             title=title,
@@ -483,6 +585,8 @@ class BotService:
             source_site=site,
             source_url=(source_url or "").strip(),
             cover_url=(cover_url or "").strip(),
+            banner_url="" if panels else (banner_url or "").strip(),
+            banner_panels=panels,
             aliases=aliases or [],
             status=status or "active",
         )
@@ -494,8 +598,26 @@ class BotService:
 
     async def update_series(self, series: str, **fields: Any) -> dict[str, Any]:
         s = self._resolve(series)
-        allowed = {"title", "description", "source_site", "source_url", "cover_url", "aliases", "status"}
+        allowed = {
+            "title",
+            "description",
+            "source_site",
+            "source_url",
+            "cover_url",
+            "banner_url",
+            "banner_panels",
+            "aliases",
+            "status",
+        }
         clean = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if "banner_panels" in clean:
+            clean["banner_panels"] = [str(u).strip() for u in (clean["banner_panels"] or []) if str(u).strip()]
+            if clean["banner_panels"]:
+                clean["banner_url"] = ""
+        if "banner_url" in clean:
+            clean["banner_url"] = (clean["banner_url"] or "").strip()
+            if clean["banner_url"]:
+                clean["banner_panels"] = []
         if "source_site" in clean or "source_url" in clean:
             site = clean.get("source_site") or s.get("source_site")
             url = clean.get("source_url") or s.get("source_url")
@@ -511,6 +633,31 @@ class BotService:
             category = await self._ensure_category()
             await self._refresh_hub_locked(updated, category)
             await self._refresh_directory_locked(category)
+        return self.get_series(s["id"])
+
+    async def set_banner(
+        self,
+        series: str,
+        banner_url: str | None = None,
+        banner_panels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Set/clear the hub banner. Panel URLs are composed into one 1280x320 image; banner_url is used as-is."""
+        s = self._resolve(series)
+        if banner_url is None and banner_panels is None:
+            fields: dict[str, Any] = {"banner_url": "", "banner_panels": []}
+        elif banner_panels:
+            fields = {
+                "banner_url": "",
+                "banner_panels": [str(u).strip() for u in banner_panels if str(u).strip()],
+            }
+        else:
+            fields = {"banner_url": (banner_url or "").strip(), "banner_panels": []}
+        updated = self.repo.update_series(s["id"], **fields)
+        if updated is None:
+            raise ValueError("Series vanished while updating")
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_hub_locked(updated, category)
         return self.get_series(s["id"])
 
     async def delete_series(self, series: str, delete_channel: bool = True) -> dict[str, Any]:
@@ -538,6 +685,7 @@ class BotService:
         video_url: str,
         title: str = "",
         chapters_covered: str = "",
+        thumbnail_url: str | None = None,
         description: str = "",
         published_at: str | None = None,
         announce: bool = True,
@@ -546,11 +694,13 @@ class BotService:
         video_url = (video_url or "").strip()
         if not video_url.startswith(("http://", "https://")):
             raise ValueError("video_url must be a full http(s) URL")
+        thumb = (thumbnail_url or "").strip() or youtube_thumbnail(video_url)
         link, created = self.repo.upsert_youtube(
             s["id"],
             video_url,
             title=title or "",
             chapters_covered=chapters_covered or "",
+            thumbnail_url=thumb,
             description=description or "",
             published_at=published_at,
         )
@@ -581,6 +731,7 @@ class BotService:
         video_url: str,
         title: str | None = None,
         chapters_covered: str | None = None,
+        thumbnail_url: str | None = None,
         description: str | None = None,
         published_at: str | None = None,
     ) -> dict[str, Any]:
@@ -593,6 +744,8 @@ class BotService:
             changes["title"] = title
         if chapters_covered is not None:
             changes["chapters_covered"] = chapters_covered
+        if thumbnail_url is not None:
+            changes["thumbnail_url"] = thumbnail_url.strip() or youtube_thumbnail(existing["video_url"])
         if description is not None:
             changes["description"] = description
         if published_at is not None:

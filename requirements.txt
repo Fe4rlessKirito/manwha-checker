@@ -2,5 +2,6 @@ discord.py==2.7.1
 mcp==2.3.0
 httpx==0.29.0
 beautifulsoup4==4.15.0
+pillow==12.1.0
 python-dotenv==1.2.4
 uvicorn==0.58.0

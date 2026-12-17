@@ -143,10 +143,11 @@ def main() -> None:
                     "source_site": "asura",
                     "source_url": ASURA_URL,
                     "cover_url": COVER,
+                    "banner_url": COVER,
                     "aliases": ["fake test", "fakey"],
                 },
             )
-            print(f"create_series: id={view['id']} | channel={view['channel_url']}")
+            print(f"create_series: id={view['id']} | channel={view['channel_url']} | banner={view.get('banner_url')}")
         except RuntimeError as exc:
             if "already exists" not in str(exc) and "Error executing tool" not in str(exc):
                 raise
@@ -166,7 +167,10 @@ def main() -> None:
                 "description": "Test upload from the MCP live test.",
             },
         )
-        print(f"add_youtube_link: created={yt['created']} | id={yt['link']['id']} | chapters={yt['link']['chapters_covered']}")
+        print(
+            f"add_youtube_link: created={yt['created']} | id={yt['link']['id']} "
+            f"| chapters={yt['link']['chapters_covered']} | thumb={yt['link']['thumbnail_url']}"
+        )
 
         chk = mcp.tool("check_latest_chapters", {"series": "fake test"})
         print(
@@ -188,6 +192,18 @@ def main() -> None:
 
         links = mcp.tool("list_youtube_links", {"series": "fake test"})
         print(f"list_youtube_links: {len(links)} link(s)")
+
+        banner = mcp.tool(
+            "set_banner",
+            {
+                "series": "fake test",
+                "banner_panels": [
+                    COVER,
+                    "https://cdn.asurascans.com/asura-images/banners/a-regressors-tale-of-cultivation.jpg",
+                ],
+            },
+        )
+        print(f"set_banner(panels): panels={len(banner.get('banner_panels') or [])} | banner_url={banner.get('banner_url')!r}")
 
         posted = mcp.tool(
             "post_embed",

@@ -99,6 +99,7 @@ async def main() -> None:
             "list_youtube_links",
             "post_embed",
             "sync_channels",
+            "set_banner",
         ):
             assert required in names, f"missing tool {required}"
         app = build_http_app(server, settings)

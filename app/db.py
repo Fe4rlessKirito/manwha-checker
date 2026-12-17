@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS series (
     source_site TEXT NOT NULL DEFAULT '',
     source_url TEXT NOT NULL DEFAULT '',
     cover_url TEXT NOT NULL DEFAULT '',
+    banner_url TEXT NOT NULL DEFAULT '',
+    banner_panels TEXT NOT NULL DEFAULT '[]',
     aliases TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'active',
     channel_id INTEGER,
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS youtube_links (
     video_url TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     chapters_covered TEXT NOT NULL DEFAULT '',
+    thumbnail_url TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     published_at TEXT,
     added_at TEXT NOT NULL,
@@ -61,12 +64,15 @@ SERIES_COLUMNS = {
     "source_site",
     "source_url",
     "cover_url",
+    "banner_url",
+    "banner_panels",
     "aliases",
     "status",
     "channel_id",
     "hub_message_id",
 }
-YOUTUBE_COLUMNS = {"title", "chapters_covered", "description", "published_at", "video_url"}
+YOUTUBE_COLUMNS = {"title", "chapters_covered", "thumbnail_url", "description", "published_at", "video_url"}
+JSON_SERIES_COLUMNS = {"aliases", "banner_panels"}
 
 
 def now_iso() -> str:
@@ -81,10 +87,11 @@ def _series(row: sqlite3.Row | None) -> dict[str, Any] | None:
     d = _row(row)
     if d is None:
         return None
-    try:
-        d["aliases"] = json.loads(d.get("aliases") or "[]")
-    except json.JSONDecodeError:
-        d["aliases"] = []
+    for key in ("aliases", "banner_panels"):
+        try:
+            d[key] = json.loads(d.get(key) or "[]")
+        except json.JSONDecodeError:
+            d[key] = []
     return d
 
 
@@ -107,7 +114,19 @@ class Repo:
     def init(self) -> None:
         with self._lock:
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first schema to existing databases."""
+        series_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(series)")}
+        if "banner_url" not in series_cols:
+            self._conn.execute("ALTER TABLE series ADD COLUMN banner_url TEXT NOT NULL DEFAULT ''")
+        if "banner_panels" not in series_cols:
+            self._conn.execute("ALTER TABLE series ADD COLUMN banner_panels TEXT NOT NULL DEFAULT '[]'")
+        yt_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(youtube_links)")}
+        if "thumbnail_url" not in yt_cols:
+            self._conn.execute("ALTER TABLE youtube_links ADD COLUMN thumbnail_url TEXT NOT NULL DEFAULT ''")
 
     # ------------------------------------------------------------------ config
     def get_config(self, key: str, default: str | None = None) -> str | None:
@@ -171,14 +190,16 @@ class Repo:
         source_site: str = "",
         source_url: str = "",
         cover_url: str = "",
+        banner_url: str = "",
+        banner_panels: Iterable[str] | None = None,
         aliases: Iterable[str] | None = None,
         status: str = "active",
     ) -> dict[str, Any]:
         now = now_iso()
         with self._lock:
             self._conn.execute(
-                "INSERT INTO series (id, title, description, source_site, source_url, cover_url, aliases, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO series (id, title, description, source_site, source_url, cover_url, banner_url, banner_panels, "
+                "aliases, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     id,
                     title,
@@ -186,6 +207,8 @@ class Repo:
                     source_site,
                     source_url,
                     cover_url,
+                    banner_url,
+                    json.dumps(list(banner_panels or [])),
                     json.dumps(list(aliases or [])),
                     status,
                     now,
@@ -200,7 +223,7 @@ class Repo:
         for k, v in fields.items():
             if k not in SERIES_COLUMNS or v is None:
                 continue
-            if k == "aliases":
+            if k in JSON_SERIES_COLUMNS:
                 v = json.dumps(list(v))
             updates[k] = v
         if not updates:
@@ -240,6 +263,7 @@ class Repo:
         *,
         title: str = "",
         chapters_covered: str = "",
+        thumbnail_url: str = "",
         description: str = "",
         published_at: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
@@ -248,8 +272,8 @@ class Repo:
         with self._lock:
             if existing:
                 self._conn.execute(
-                    "UPDATE youtube_links SET title=?, chapters_covered=?, description=?, published_at=?, updated_at=? WHERE id=?",
-                    (title, chapters_covered, description, published_at, now, existing["id"]),
+                    "UPDATE youtube_links SET title=?, chapters_covered=?, thumbnail_url=?, description=?, published_at=?, updated_at=? WHERE id=?",
+                    (title, chapters_covered, thumbnail_url, description, published_at, now, existing["id"]),
                 )
                 self._conn.commit()
                 created = False
@@ -257,9 +281,9 @@ class Repo:
             else:
                 yid = uuid.uuid4().hex
                 self._conn.execute(
-                    "INSERT INTO youtube_links (id, series_id, video_url, title, chapters_covered, description, published_at, added_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (yid, series_id, video_url, title, chapters_covered, description, published_at, now, now),
+                    "INSERT INTO youtube_links (id, series_id, video_url, title, chapters_covered, thumbnail_url, description, published_at, added_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (yid, series_id, video_url, title, chapters_covered, thumbnail_url, description, published_at, now, now),
                 )
                 self._conn.commit()
                 created = True
