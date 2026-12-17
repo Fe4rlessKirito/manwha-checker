@@ -13,6 +13,14 @@ from .service import BotService, _chapter_label
 
 log = logging.getLogger("mangarecap.bot")
 
+# self-assignable roles via reactions in #pick-your-roles (emoji -> role name)
+REACTION_ROLES: dict[str, str] = {
+    "\U0001F3AC": "Video Pings",    # 🎬
+    "\U0001F4D6": "Chapter Pings",  # 📖
+    "\U0001F648": "Spoilers",       # 🙈
+}
+ROLES_CHANNEL_NAME = "pick-your-roles"
+
 
 class MangaBot(discord.Client):
     def __init__(self, settings: Settings, repo: Repo, service: BotService):
@@ -44,6 +52,50 @@ class MangaBot(discord.Client):
             except Exception:
                 log.exception("Startup sync failed (check bot permissions / GUILD_ID)")
         self.service.start_background_checks()
+
+    # -------------------------------------------------------- reaction roles
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._apply_reaction_role(payload, add=True)
+
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._apply_reaction_role(payload, add=False)
+
+    async def _apply_reaction_role(self, payload: discord.RawReactionActionEvent, *, add: bool) -> None:
+        try:
+            if payload.guild_id != self.settings.guild_id:
+                return
+            if self.user is not None and payload.user_id == self.user.id:
+                return
+            guild = self.get_guild(payload.guild_id)
+            if guild is None:
+                return
+            channel = guild.get_channel(payload.channel_id)
+            if channel is None or getattr(channel, "name", None) != ROLES_CHANNEL_NAME:
+                return
+            emoji = getattr(payload.emoji, "name", None) or str(payload.emoji)
+            role_name = REACTION_ROLES.get(emoji)
+            if not role_name:
+                return
+            role = discord.utils.get(guild.roles, name=role_name)
+            if role is None:
+                return
+            member = payload.member or guild.get_member(payload.user_id)
+            if member is None:
+                member = await guild.fetch_member(payload.user_id)
+            if member is None or member.bot:
+                return
+            if add:
+                if role not in member.roles:
+                    await member.add_roles(role, reason="Self-assigned via reaction role")
+                    log.info("Gave %s the %s role", member, role.name)
+            else:
+                if role in member.roles:
+                    await member.remove_roles(role, reason="Self-assigned via reaction role removed")
+                    log.info("Removed %s from %s", member, role.name)
+        except discord.Forbidden:
+            log.warning("Missing permission to update reaction role (bot role must sit above the ping roles)")
+        except Exception:
+            log.exception("Reaction role update failed")
 
     async def _on_tree_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
         log.exception("Slash command error", exc_info=error)

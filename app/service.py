@@ -159,6 +159,30 @@ class BotService:
             raise ValueError(f"Unknown series {series!r}. Call list_series() to see registered series.")
         return s
 
+    # ------------------------------------------------------ conventional names
+    def _role_by_name(self, name: str) -> discord.Role | None:
+        try:
+            guild = self._guild()
+        except Exception:
+            return None
+        return discord.utils.get(getattr(guild, "roles", None) or [], name=name)
+
+    def _text_channel_by_name(self, name: str) -> discord.TextChannel | None:
+        try:
+            guild = self._guild()
+        except Exception:
+            return None
+        ch = discord.utils.get(getattr(guild, "text_channels", None) or [], name=name)
+        return ch if isinstance(ch, discord.TextChannel) else None
+
+    def _ping_kwargs(self, role: Any) -> dict[str, Any]:
+        if role is None:
+            return {}
+        return {
+            "content": f"<@&{role.id}>",
+            "allowed_mentions": discord.AllowedMentions(roles=True, everyone=False, users=False),
+        }
+
     def _series_view(self, s: dict[str, Any]) -> dict[str, Any]:
         yt = self.repo.list_youtube(s["id"])
         latest = self.repo.latest_chapter(s["id"])
@@ -751,13 +775,18 @@ class BotService:
                     fields=fields,
                     footer="MangaRecap · YouTube",
                 )
-                send_kwargs: dict[str, Any] = {"embed": embed}
-                role_id = self.settings.announce_role_id
-                if role_id:
-                    # opt-in ping for new videos only: role mention, never @everyone
-                    send_kwargs["content"] = f"<@&{role_id}>"
-                    send_kwargs["allowed_mentions"] = discord.AllowedMentions(roles=True, everyone=False, users=False)
-                await ch.send(**send_kwargs)
+                # new-video alert: Posted in #new-videos (pings the opt-in "Video Pings" role)
+                # when that channel exists; the series channel gets a silent copy.
+                ping_role = self._role_by_name("Video Pings")
+                if ping_role is None and self.settings.announce_role_id:
+                    ping_role = discord.Object(id=self.settings.announce_role_id)  # type: ignore[assignment]
+                ping_kwargs = self._ping_kwargs(ping_role)
+                feed = self._text_channel_by_name("new-videos")
+                if feed is not None:
+                    await feed.send(embed=embed, **ping_kwargs)
+                    await ch.send(embed=embed)
+                else:
+                    await ch.send(embed=embed, **ping_kwargs)
         return {"created": created, "link": _yt_view(link), "series_id": s["id"]}
 
     async def update_youtube_link(
@@ -884,7 +913,8 @@ class BotService:
                         color=embeds.SUCCESS,
                         footer="MangaRecap · chapter check",
                     )
-                    await ch.send(embed=embed)
+                    # opt-in chapter ping role (if the server has one); never @everyone
+                    await ch.send(embed=embed, **self._ping_kwargs(self._role_by_name("Chapter Pings")))
                 self.repo.mark_chapters_announced([n["id"] for n in new_items])
             except Exception:
                 log.exception("Could not announce new chapters for %s", s["id"])
