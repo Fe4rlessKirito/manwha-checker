@@ -31,7 +31,7 @@ gh repo create mangarecap-discord --private --source . --remote origin --push
    MCP_HOST=0.0.0.0
    CHECK_INTERVAL_MINUTES=60
    ```
-   **Do not set `MCP_PORT`** — FadeHost injects `PORT` and the app uses it automatically (`config.py` falls back to `PORT` when `MCP_PORT` is unset). Setting `MCP_PORT` would make the app listen on the wrong port and the web address would say "Not listening on port N".
+   **Do not set `MCP_PORT`** — FadeHost injects `PORT` (8080 on their platform) and the app uses it automatically; with neither `MCP_PORT` nor `PORT` set it also defaults to `8080`. Setting `MCP_PORT` would make the app listen on the wrong port and the web address would say "Not listening on port N".
    `DB_PATH=/data/bot.db` puts SQLite in the persistent `/data` dir (the app dir is reset to the repo on every deploy).
 4. **Start command**: leave blank — FadeHost finds root `main.py`. (Alternatively `python -m app`.)
 5. **Deploy**. Live console should show:

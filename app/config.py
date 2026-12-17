@@ -67,8 +67,8 @@ def load_settings() -> Settings:
         guild_id=guild_id,
         mcp_token=mcp_token,
         mcp_host=(os.getenv("MCP_HOST") or "0.0.0.0").strip(),
-        # FadeHost/other hosts inject PORT; MCP_PORT wins if both are set.
-        mcp_port=_int("MCP_PORT", _int("PORT", 8000)),
+        # FadeHost injects PORT (8080 on their platform); MCP_PORT wins if set.
+        mcp_port=_int("MCP_PORT", _int("PORT", 8080)),
         db_path=db_path,
         category_name=(os.getenv("CATEGORY_NAME") or "MangaRecap").strip(),
         directory_channel_name=(os.getenv("DIRECTORY_CHANNEL_NAME") or "series-directory").strip(),
