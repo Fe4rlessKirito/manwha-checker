@@ -1,0 +1,245 @@
+"""Service flow test with fake Discord objects (no token needed).
+
+Exercises: create_series -> channel/directory/hub -> check_latest_chapters (live) ->
+add/update/remove_youtube_link -> post_embed -> sync_channels.
+
+Run:  .venv\\Scripts\\python.exe scripts\\service_flow_test.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.config import Settings  # noqa: E402
+from app.db import Repo  # noqa: E402
+from app.service import BotService  # noqa: E402
+
+SERIES_URL = "https://asurascans.com/comics/a-regressors-tale-of-cultivation"
+_ids = iter(range(1000, 9999))
+
+
+class FakeMessage:
+    def __init__(self, embed):
+        self.id = next(_ids)
+        self.embed = embed
+        self.edits = []
+        self.pinned = False
+
+    async def edit(self, embed=None):
+        self.embed = embed
+        self.edits.append(embed)
+        return self
+
+    async def pin(self, reason=None):
+        self.pinned = True
+
+
+class FakeChannel:
+    def __init__(self, name, channel_id):
+        self.name = name
+        self.id = channel_id
+        self.sent = []
+        self.messages = {}
+
+    async def send(self, embed=None, **kwargs):
+        msg = FakeMessage(embed)
+        self.sent.append(msg)
+        self.messages[msg.id] = msg
+        return msg
+
+    async def fetch_message(self, mid):
+        if mid in self.messages:
+            return self.messages[mid]
+        raise ValueError("fake not found")
+
+
+class FakeGuild:
+    def __init__(self, guild_id):
+        self.id = guild_id
+
+
+async def main() -> None:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        settings = Settings(
+            discord_token="dummy",
+            guild_id=42,
+            mcp_token="t",
+            mcp_host="127.0.0.1",
+            mcp_port=8000,
+            db_path=Path(td) / "flow.db",
+            category_name="MangaRecap",
+            directory_channel_name="series-directory",
+            default_youtube_url="https://youtube.com/@retoldinink",
+            check_interval_minutes=60,
+            log_level="WARNING",
+            auto_sync_on_start=False,
+            mcp_token_generated=False,
+        )
+        repo = Repo(settings.db_path)
+        repo.init()
+        service = BotService(settings, repo)
+
+        category = type("Cat", (), {"id": 111, "name": "MangaRecap"})()
+        series_channels: dict[str, FakeChannel] = {}
+        directory = FakeChannel("series-directory", 500)
+
+        async def fake_guild():
+            return FakeGuild(settings.guild_id)
+
+        async def fake_category():
+            return category
+
+        async def fake_series_channel(s, cat):
+            ch = series_channels.get(s["id"])
+            if ch is None:
+                ch = FakeChannel(s["id"], next(_ids))
+                series_channels[s["id"]] = ch
+            repo.update_series(s["id"], channel_id=ch.id)
+            s["channel_id"] = ch.id
+            return ch
+
+        async def fake_directory_channel(cat):
+            return directory
+
+        service._guild = fake_guild  # type: ignore[assignment]
+        service._ensure_category = fake_category  # type: ignore[assignment]
+        service._ensure_series_channel = fake_series_channel  # type: ignore[assignment]
+        service._ensure_directory_channel = fake_directory_channel  # type: ignore[assignment]
+
+        # 1. create series -> channel + hub + directory
+        view = await service.create_series(
+            "A Regressor's Tale of Cultivation",
+            description="A regressor climbs the immortal path.",
+            source_site="asura",
+            source_url=SERIES_URL,
+            aliases=["Regressor"],
+            cover_url="https://cdn.asurascans.com/asura-images/covers/a-regressors-tale-of-cultivation.0f6de5.webp",
+        )
+        print("created:", view["id"], "| channel:", view["channel_url"], "| site:", view["source_site"])
+        assert view["source_site"] == "asura"
+        assert view["id"] == "a-regressors-tale-of-cultivation"
+        assert view["channel_id"] == series_channels[view["id"]].id
+        ch = series_channels[view["id"]]
+        directory_msg = next(m for m in directory.sent if m.id == int(repo.get_config("directory_message_id")))
+        d = directory_msg.embed.to_dict()
+        assert "https://discord.com/channels/42/" in d["description"]
+        assert "A Regressor" in d["description"]
+        hub = ch.sent[0].embed.to_dict()
+        assert hub["title"] == "A Regressor's Tale of Cultivation"
+        assert any(f["name"] == "Source" for f in hub["fields"])
+        print("directory + hub embeds: OK")
+
+        # 2. live chapter check -> baseline, no alert spam
+        res = await service.check_latest_chapters("Regressor")
+        assert res["baseline"] is True and res["new"] == []
+        latest = res["latest"]
+        print("baseline:", res["fetched"], "chapters; latest:", latest["number"], latest["title"])
+        assert latest["number"] == "42"
+        hub = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed.to_dict()
+        assert "Chapter 42" in next(f["value"] for f in hub["fields"] if f["name"] == "Latest chapter")
+        assert len(ch.sent) == 1, "baseline must not post a chapter alert"
+
+        # 3. youtube link -> alert embed + hub update + directory link
+        yt = await service.add_youtube_link(
+            "Regressor",
+            "https://youtu.be/abc123XYZ",
+            title="A Regressor's Tale of Cultivation — Full Recap",
+            chapters_covered="Chapters 1–41",
+            description="The complete story so far.",
+        )
+        assert yt["created"] is True
+        assert ch.sent[-1].embed.to_dict()["color"] == 0xFF0033
+        assert "Chapters 1–41" in str(ch.sent[-1].embed.to_dict())
+        hub = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))].embed.to_dict()
+        assert any(f["name"] == "YouTube" and "Chapters 1–41" in f["value"] for f in hub["fields"])
+        directory_msg = directory.messages[int(repo.get_config("directory_message_id"))]
+        assert "youtu.be/abc123XYZ" in directory_msg.embed.to_dict()["description"]
+        print("youtube add + hub/directory refresh: OK")
+
+        # 4. update + list + remove
+        upd = await service.update_youtube_link("Regressor", "https://youtu.be/abc123XYZ", chapters_covered="Chapters 1–42")
+        assert upd["chapters_covered"] == "Chapters 1–42"
+        assert len(service.list_youtube_links("Regressor")) == 1
+        rm = await service.remove_youtube_link("Regressor", "https://youtu.be/abc123XYZ")
+        assert rm["removed"] is True
+        print("youtube update/list/remove: OK")
+
+        # 5. custom embed
+        posted = await service.post_embed(
+            "Regressor",
+            "Channel update",
+            "New recap is coming.",
+            fields=[{"name": "When", "value": "Friday"}],
+            color="#ff0000",
+        )
+        assert posted["message_id"] in ch.messages
+        assert ch.messages[posted["message_id"]].embed.to_dict()["color"] == 0xFF0000
+        print("post_embed: OK")
+
+        # 6. new chapter announcement path (fake source returns a new chapter after baseline)
+        import json
+
+        import app.service as service_module
+        from app.sources import ChapterInfo
+
+        class FakeSource:
+            name = "fake"
+            label = "fake"
+
+            async def fetch_chapters(self, url):
+                return [
+                    ChapterInfo(number="44", title="Another", url="https://asurascans.com/x/44"),
+                    ChapterInfo(
+                        number="42",
+                        title="Qi Refining Stage (1)",
+                        url="https://asurascans.com/comics/a-regressors-tale-of-cultivation-a2cee785/chapter/42",
+                    ),
+                ]
+
+        real_get_source = service_module.get_source
+        service_module.get_source = lambda site, url: FakeSource()
+        try:
+            before = len(ch.sent)
+            res2 = await service.check_latest_chapters("Regressor")
+            assert len(res2["new"]) == 1 and res2["new"][0]["number"] == "44"
+            assert len(ch.sent) == before + 1, "should post one chapter alert embed"
+            alert = ch.sent[-1].embed.to_dict()
+            assert alert["title"].startswith("New chapter") and "https://asurascans.com/x/44" in json.dumps(alert)
+            res3 = await service.check_latest_chapters("Regressor")
+            assert res3["new"] == [] and len(ch.sent) == before + 1, "must not re-announce"
+            print("new chapter alert + no-repeat: OK")
+        finally:
+            service_module.get_source = real_get_source
+
+        # 7. sync + status
+        sync = await service.sync_channels()
+        assert sync["directory_channel_id"] == directory.id
+        st = service.status()
+        assert st["series_count"] == 1 and st["bot_ready"] is False
+        print("sync + status: OK")
+
+        # 8. validation errors
+        try:
+            await service.create_series("A Regressor's Tale of Cultivation")
+            raise AssertionError("duplicate should fail")
+        except ValueError:
+            pass
+        try:
+            await service.get_series("nope")
+            raise AssertionError("unknown should fail")
+        except ValueError:
+            pass
+        print("validation: OK")
+
+        repo.close()
+    print("SERVICE FLOW TEST PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

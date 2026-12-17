@@ -1,0 +1,19 @@
+[Unit]
+Description=MangaRecap Discord bot + MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mangarecap
+Group=mangarecap
+WorkingDirectory=/opt/mangarecap-discord
+EnvironmentFile=/opt/mangarecap-discord/.env
+ExecStart=/opt/mangarecap-discord/.venv/bin/python -m app
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

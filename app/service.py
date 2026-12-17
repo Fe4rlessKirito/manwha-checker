@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import unicodedata
+from typing import Any
+
+import discord
+
+from . import embeds
+from .config import Settings
+from .db import Repo, now_iso
+from .sources import SOURCES, get_source, list_sources, resolve_source_name
+
+log = logging.getLogger("mangarecap.service")
+
+COLOR_MAP = {
+    "brand": embeds.BRAND,
+    "info": embeds.INFO,
+    "success": embeds.SUCCESS,
+    "warning": embeds.WARNING,
+    "youtube": embeds.YOUTUBE,
+    "red": embeds.YOUTUBE,
+    "purple": embeds.BRAND,
+    "blue": embeds.INFO,
+    "green": embeds.SUCCESS,
+}
+
+
+def slugify(text: str) -> str:
+    s = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode("ascii")
+    s = s.lower().replace("'", "").replace("\u2019", "")
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    s = re.sub(r"-{2,}", "-", s)
+    s = s[:90].strip("-")
+    if len(s) < 2:
+        s = (s + "-series") if s else "series"
+    return s
+
+
+def _chapter_label(ch: dict[str, Any]) -> str:
+    number = ch.get("number")
+    title = (ch.get("title") or "").strip()
+    if number and title:
+        return f"Chapter {number} — {title}"
+    if number:
+        return f"Chapter {number}"
+    return title or "Chapter"
+
+
+def _chapter_view(ch: dict[str, Any] | None) -> dict[str, Any] | None:
+    if ch is None:
+        return None
+    return {
+        "id": ch.get("id"),
+        "number": ch.get("number"),
+        "title": ch.get("title"),
+        "url": ch.get("url"),
+        "published_at": ch.get("published_at"),
+        "first_seen_at": ch.get("first_seen_at"),
+    }
+
+
+def _yt_view(y: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": y.get("id"),
+        "series_id": y.get("series_id"),
+        "video_url": y.get("video_url"),
+        "title": y.get("title") or "",
+        "chapters_covered": y.get("chapters_covered") or "",
+        "description": y.get("description") or "",
+        "published_at": y.get("published_at"),
+        "added_at": y.get("added_at"),
+        "updated_at": y.get("updated_at"),
+    }
+
+
+class BotService:
+    """All Discord mutations live here so the bot and MCP server share one code path."""
+
+    def __init__(self, settings: Settings, repo: Repo):
+        self.settings = settings
+        self.repo = repo
+        self.bot: discord.Client | None = None
+        self._lock = asyncio.Lock()
+        self._bg_task: asyncio.Task | None = None
+
+    # ------------------------------------------------------------- plumbing
+    def _guild(self) -> discord.Guild:
+        if self.bot is None or self.bot.user is None:
+            raise RuntimeError("Discord bot is not ready yet.")
+        guild = self.bot.get_guild(self.settings.guild_id)
+        if guild is None:
+            raise RuntimeError(
+                "Guild not found. Check DISCORD_GUILD_ID and that the bot was invited with "
+                "Manage Channels + Send Messages permissions."
+            )
+        return guild
+
+    def _resolve(self, series: str) -> dict[str, Any]:
+        s = self.repo.find_series(series)
+        if s is None:
+            raise ValueError(f"Unknown series {series!r}. Call list_series() to see registered series.")
+        return s
+
+    def _series_view(self, s: dict[str, Any]) -> dict[str, Any]:
+        yt = self.repo.list_youtube(s["id"])
+        latest = self.repo.latest_chapter(s["id"])
+        ch_id = s.get("channel_id")
+        return {
+            "id": s["id"],
+            "title": s["title"],
+            "description": s.get("description") or "",
+            "source_site": s.get("source_site") or "",
+            "source_url": s.get("source_url") or "",
+            "cover_url": s.get("cover_url") or "",
+            "aliases": s.get("aliases") or [],
+            "status": s.get("status") or "active",
+            "channel_id": ch_id,
+            "channel_url": embeds.series_channel_url(self.settings.guild_id, ch_id),
+            "youtube_links": [_yt_view(y) for y in yt],
+            "latest_chapter": _chapter_view(latest),
+            "chapter_count": self.repo.count_chapters(s["id"]),
+            "created_at": s.get("created_at"),
+            "updated_at": s.get("updated_at"),
+        }
+
+    # ----------------------------------------------------------- discord bits
+    async def _ensure_category(self) -> discord.CategoryChannel:
+        guild = self._guild()
+        cid = self.repo.get_config("category_id")
+        if cid:
+            cat = guild.get_channel(int(cid))
+            if isinstance(cat, discord.CategoryChannel):
+                return cat
+        cat = discord.utils.get(guild.categories, name=self.settings.category_name)
+        if cat is None:
+            cat = await guild.create_category(self.settings.category_name, reason="MangaRecap bot category")
+            log.info("Created category %r (%s)", cat.name, cat.id)
+        self.repo.set_config("category_id", str(cat.id))
+        return cat
+
+    async def _ensure_series_channel(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
+        guild = self._guild()
+        existing = s.get("channel_id")
+        if existing:
+            ch = guild.get_channel(int(existing))
+            if isinstance(ch, discord.TextChannel):
+                return ch
+        name = slugify(s["id"])
+        ch = discord.utils.get(guild.text_channels, name=name)
+        if ch is None:
+            topic = embeds.clip(f"{s['title']} — chapters, YouTube links, and updates", 1024)
+            ch = await guild.create_text_channel(
+                name=name,
+                category=category,
+                topic=topic,
+                reason="MangaRecap bot series channel",
+            )
+            log.info("Created series channel #%s (%s) for %s", ch.name, ch.id, s["id"])
+        self.repo.update_series(s["id"], channel_id=ch.id)
+        s["channel_id"] = ch.id
+        return ch
+
+    async def _ensure_directory_channel(self, category: discord.CategoryChannel) -> discord.TextChannel:
+        guild = self._guild()
+        did = self.repo.get_config("directory_channel_id")
+        if did:
+            ch = guild.get_channel(int(did))
+            if isinstance(ch, discord.TextChannel):
+                return ch
+        name = slugify(self.settings.directory_channel_name)
+        ch = discord.utils.get(guild.text_channels, name=name)
+        if ch is None:
+            ch = await guild.create_text_channel(
+                name=name,
+                category=category,
+                topic="Hyperlinked directory of every series",
+                reason="MangaRecap bot directory channel",
+            )
+            log.info("Created directory channel #%s (%s)", ch.name, ch.id)
+        self.repo.set_config("directory_channel_id", str(ch.id))
+        return ch
+
+    async def _upsert_message(self, channel: discord.TextChannel, config_key: str, embed: discord.Embed) -> discord.Message:
+        msg: discord.Message | None = None
+        mid = self.repo.get_config(config_key)
+        if mid:
+            try:
+                msg = await channel.fetch_message(int(mid))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                msg = None
+        if msg is not None:
+            try:
+                return await msg.edit(embed=embed)
+            except discord.HTTPException:
+                log.exception("Could not edit message %s in #%s; sending a new one", mid, channel.name)
+        msg = await channel.send(embed=embed)
+        try:
+            await msg.pin(reason="MangaRecap pinned embed")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+        self.repo.set_config(config_key, str(msg.id))
+        return msg
+
+    def _directory_embed(self, series_list: list[dict[str, Any]]) -> discord.Embed:
+        lines: list[str] = []
+        for s in series_list:
+            ch_url = embeds.series_channel_url(self.settings.guild_id, s.get("channel_id"))
+            head = f"[**{s['title']}**]({ch_url})" if ch_url else f"**{s['title']}**"
+            extras: list[str] = []
+            if s.get("source_url"):
+                extras.append(f"[Read]({s['source_url']})")
+            yt = self.repo.list_youtube(s["id"])
+            if yt:
+                extras.append(f"[YouTube]({yt[0]['video_url']})")
+            elif self.settings.default_youtube_url:
+                extras.append(f"[YouTube]({self.settings.default_youtube_url})")
+            lines.append(head + (" — " + " · ".join(extras) if extras else ""))
+        desc = "\n".join(lines) if lines else "No series registered yet."
+        footer = f"{len(series_list)} series · synced {now_iso()}"
+        return embeds.build("Series Directory", desc, color=embeds.BRAND, footer=footer)
+
+    def _hub_embed(self, s: dict[str, Any]) -> discord.Embed:
+        yt = self.repo.list_youtube(s["id"])
+        latest = self.repo.latest_chapter(s["id"])
+        fields: list[dict[str, Any]] = []
+        src = s.get("source_url")
+        if src:
+            label = s.get("source_site") or "Read here"
+            fields.append(embeds.field("Source", f"[{label}]({src})"))
+        else:
+            fields.append(embeds.field("Source", "—"))
+
+        if latest:
+            label = _chapter_label(latest)
+            value = f"[{label}]({latest['url']})" if latest.get("url") else label
+        else:
+            value = "—"
+        fields.append(embeds.field("Latest chapter", value))
+
+        if yt:
+            lines = []
+            for y in yt[:8]:
+                t = y.get("title") or y["video_url"]
+                line = f"[{t}]({y['video_url']})"
+                if y.get("chapters_covered"):
+                    line += f" — {y['chapters_covered']}"
+                lines.append(line)
+            if len(yt) > 8:
+                lines.append(f"+{len(yt) - 8} more")
+            fields.append(embeds.field("YouTube", "\n".join(lines)))
+        elif self.settings.default_youtube_url:
+            fields.append(embeds.field("YouTube", f"[Channel]({self.settings.default_youtube_url})"))
+
+        return embeds.build(
+            s["title"],
+            s.get("description") or "",
+            url=src or None,
+            color=embeds.BRAND,
+            fields=fields,
+            thumbnail_url=s.get("cover_url") or None,
+            footer="MangaRecap · pinned hub",
+        )
+
+    async def _refresh_hub_locked(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
+        ch = await self._ensure_series_channel(s, category)
+        await self._upsert_message(ch, f"hub_message_id:{s['id']}", self._hub_embed(s))
+        return ch
+
+    async def _refresh_directory_locked(self, category: discord.CategoryChannel) -> discord.TextChannel:
+        ch = await self._ensure_directory_channel(category)
+        series_list = self.repo.list_series(include_inactive=False)
+        await self._upsert_message(ch, "directory_message_id", self._directory_embed(series_list))
+        return ch
+
+    # ---------------------------------------------------------- public reads
+    def list_series(self) -> list[dict[str, Any]]:
+        return [self._series_view(s) for s in self.repo.list_series()]
+
+    def get_series(self, series: str) -> dict[str, Any]:
+        return self._series_view(self._resolve(series))
+
+    def list_sources(self) -> list[dict[str, str]]:
+        return list_sources()
+
+    def list_youtube_links(self, series: str | None = None) -> list[dict[str, Any]]:
+        if series is None:
+            return [_yt_view(y) for y in self.repo.list_youtube()]
+        s = self._resolve(series)
+        return [_yt_view(y) for y in self.repo.list_youtube(s["id"])]
+
+    def list_chapters(self, series: str, limit: int = 25) -> list[dict[str, Any]]:
+        s = self._resolve(series)
+        return [_chapter_view(c) for c in self.repo.list_chapters(s["id"], limit=limit) if c]  # type: ignore[misc]
+
+    def status(self) -> dict[str, Any]:
+        series = self.repo.list_series()
+        return {
+            "series_count": len(series),
+            "youtube_link_count": len(self.repo.list_youtube()),
+            "channel_count": sum(1 for s in series if s.get("channel_id")),
+            "category_id": self.repo.get_config("category_id"),
+            "directory_channel_id": self.repo.get_config("directory_channel_id"),
+            "check_interval_minutes": self.settings.check_interval_minutes,
+            "default_youtube_url": self.settings.default_youtube_url,
+            "sources": [s["name"] for s in list_sources()],
+            "bot_ready": bool(self.bot is not None and self.bot.user is not None),
+            "db_path": str(self.settings.db_path),
+        }
+
+    # --------------------------------------------------------------- mutations
+    async def create_series(
+        self,
+        title: str,
+        slug: str | None = None,
+        description: str = "",
+        source_site: str | None = None,
+        source_url: str | None = None,
+        cover_url: str | None = None,
+        aliases: list[str] | None = None,
+        status: str = "active",
+    ) -> dict[str, Any]:
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("title is required")
+        series_id = slugify(slug or title)
+        if self.repo.get_series(series_id):
+            raise ValueError(f"Series {series_id!r} already exists. Use update_series() instead.")
+        site = resolve_source_name(source_site, source_url) or (source_site or "").strip()
+        s = self.repo.create_series(
+            id=series_id,
+            title=title,
+            description=description or "",
+            source_site=site,
+            source_url=(source_url or "").strip(),
+            cover_url=(cover_url or "").strip(),
+            aliases=aliases or [],
+            status=status or "active",
+        )
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_hub_locked(s, category)
+            await self._refresh_directory_locked(category)
+        return self.get_series(series_id)
+
+    async def update_series(self, series: str, **fields: Any) -> dict[str, Any]:
+        s = self._resolve(series)
+        allowed = {"title", "description", "source_site", "source_url", "cover_url", "aliases", "status"}
+        clean = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if "source_site" in clean or "source_url" in clean:
+            site = clean.get("source_site") or s.get("source_site")
+            url = clean.get("source_url") or s.get("source_url")
+            resolved = resolve_source_name(site, url)
+            if resolved:
+                clean["source_site"] = resolved
+        if not clean:
+            return self.get_series(s["id"])
+        updated = self.repo.update_series(s["id"], **clean)
+        if updated is None:
+            raise ValueError("Series vanished while updating")
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_hub_locked(updated, category)
+            await self._refresh_directory_locked(category)
+        return self.get_series(s["id"])
+
+    async def delete_series(self, series: str, delete_channel: bool = True) -> dict[str, Any]:
+        s = self._resolve(series)
+        guild = self._guild()
+        removed_channel = None
+        if delete_channel and s.get("channel_id"):
+            ch = guild.get_channel(int(s["channel_id"]))
+            if isinstance(ch, discord.TextChannel):
+                try:
+                    await ch.delete(reason="MangaRecap series removed")
+                    removed_channel = ch.id
+                except discord.HTTPException:
+                    log.exception("Could not delete channel for %s", s["id"])
+        self.repo.delete_series(s["id"])
+        self.repo.delete_config(f"hub_message_id:{s['id']}")
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_directory_locked(category)
+        return {"deleted": s["id"], "removed_channel_id": removed_channel}
+
+    async def add_youtube_link(
+        self,
+        series: str,
+        video_url: str,
+        title: str = "",
+        chapters_covered: str = "",
+        description: str = "",
+        published_at: str | None = None,
+        announce: bool = True,
+    ) -> dict[str, Any]:
+        s = self._resolve(series)
+        video_url = (video_url or "").strip()
+        if not video_url.startswith(("http://", "https://")):
+            raise ValueError("video_url must be a full http(s) URL")
+        link, created = self.repo.upsert_youtube(
+            s["id"],
+            video_url,
+            title=title or "",
+            chapters_covered=chapters_covered or "",
+            description=description or "",
+            published_at=published_at,
+        )
+        async with self._lock:
+            category = await self._ensure_category()
+            ch = await self._refresh_hub_locked(s, category)
+            await self._refresh_directory_locked(category)
+            if announce:
+                fields = []
+                if chapters_covered:
+                    fields.append(embeds.field("Chapters covered", chapters_covered))
+                if description:
+                    fields.append(embeds.field("About", description))
+                embed = embeds.build(
+                    title or f"New YouTube upload — {s['title']}",
+                    f"A new video for **{s['title']}** is live. [Watch on YouTube]({video_url})",
+                    url=video_url,
+                    color=embeds.YOUTUBE,
+                    fields=fields,
+                    footer="MangaRecap · YouTube",
+                )
+                await ch.send(embed=embed)
+        return {"created": created, "link": _yt_view(link), "series_id": s["id"]}
+
+    async def update_youtube_link(
+        self,
+        series: str,
+        video_url: str,
+        title: str | None = None,
+        chapters_covered: str | None = None,
+        description: str | None = None,
+        published_at: str | None = None,
+    ) -> dict[str, Any]:
+        s = self._resolve(series)
+        existing = self.repo.get_youtube_by_url(s["id"], (video_url or "").strip())
+        if existing is None:
+            raise ValueError("No YouTube link with that URL is registered for this series.")
+        changes: dict[str, Any] = {}
+        if title is not None:
+            changes["title"] = title
+        if chapters_covered is not None:
+            changes["chapters_covered"] = chapters_covered
+        if description is not None:
+            changes["description"] = description
+        if published_at is not None:
+            changes["published_at"] = published_at
+        updated = self.repo.update_youtube(existing["id"], **changes)
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_hub_locked(s, category)
+            await self._refresh_directory_locked(category)
+        return _yt_view(updated or existing)
+
+    async def remove_youtube_link(self, series: str, video_url: str) -> dict[str, Any]:
+        s = self._resolve(series)
+        removed = self.repo.delete_youtube(s["id"], (video_url or "").strip())
+        async with self._lock:
+            category = await self._ensure_category()
+            await self._refresh_hub_locked(s, category)
+            await self._refresh_directory_locked(category)
+        return {"removed": removed, "series_id": s["id"], "video_url": video_url}
+
+    async def post_embed(
+        self,
+        series: str,
+        title: str,
+        description: str = "",
+        url: str | None = None,
+        image_url: str | None = None,
+        fields: list[dict[str, Any]] | None = None,
+        color: str | None = None,
+    ) -> dict[str, Any]:
+        s = self._resolve(series)
+        if color and isinstance(color, str) and color.strip().startswith("#"):
+            try:
+                color_int = int(color.strip().lstrip("#"), 16)
+            except ValueError:
+                color_int = embeds.BRAND
+        else:
+            color_int = COLOR_MAP.get((color or "brand").lower(), embeds.BRAND)
+        embed = embeds.build(
+            title,
+            description,
+            url=url,
+            image_url=image_url,
+            color=color_int,
+            fields=fields or [],
+            footer="MangaRecap",
+        )
+        async with self._lock:
+            category = await self._ensure_category()
+            ch = await self._ensure_series_channel(s, category)
+            msg = await ch.send(embed=embed)
+        return {"message_id": msg.id, "channel_id": ch.id, "series_id": s["id"]}
+
+    async def sync_channels(self) -> dict[str, Any]:
+        async with self._lock:
+            category = await self._ensure_category()
+            series = self.repo.list_series()
+            synced = []
+            for s in series:
+                ch = await self._refresh_hub_locked(s, category)
+                synced.append({"series_id": s["id"], "channel_id": ch.id})
+            directory = await self._refresh_directory_locked(category)
+        return {
+            "category_id": category.id,
+            "directory_channel_id": directory.id,
+            "series": synced,
+        }
+
+    # ----------------------------------------------------------- chapter check
+    async def _check_one(self, s: dict[str, Any], announce: bool) -> dict[str, Any]:
+        source = get_source(s.get("source_site"), s.get("source_url"))
+        if source is None or not s.get("source_url"):
+            return {
+                "series_id": s["id"],
+                "title": s["title"],
+                "error": "No chapter source configured. Set source_url (and optionally source_site) via update_series().",
+            }
+        try:
+            chapters = await source.fetch_chapters(s["source_url"])
+        except Exception as exc:  # network / markup errors are returned to the caller
+            log.warning("chapter check failed for %s: %s", s["id"], exc)
+            return {"series_id": s["id"], "title": s["title"], "source": source.name, "error": str(exc)}
+
+        items = [c.to_dict() for c in chapters]
+        result = self.repo.ingest_chapters(s["id"], items)
+        new_items: list[dict[str, Any]] = result["new"]
+        if announce and new_items:
+            try:
+                async with self._lock:
+                    category = await self._ensure_category()
+                    ch = await self._ensure_series_channel(s, category)
+                    lines = []
+                    for n in new_items[:20]:
+                        label = _chapter_label(n)
+                        lines.append(f"[{label}]({n['url']})" if n.get("url") else f"**{label}**")
+                    if len(new_items) > 20:
+                        lines.append(f"+{len(new_items) - 20} more")
+                    embed = embeds.build(
+                        f"New chapter{'s' if len(new_items) > 1 else ''} — {s['title']}",
+                        "\n".join(lines),
+                        color=embeds.SUCCESS,
+                        footer="MangaRecap · chapter check",
+                    )
+                    await ch.send(embed=embed)
+                self.repo.mark_chapters_announced([n["id"] for n in new_items])
+            except Exception:
+                log.exception("Could not announce new chapters for %s", s["id"])
+
+        try:
+            async with self._lock:
+                category = await self._ensure_category()
+                await self._refresh_hub_locked(s, category)
+        except Exception:
+            log.exception("Could not refresh hub for %s", s["id"])
+
+        return {
+            "series_id": s["id"],
+            "title": s["title"],
+            "source": source.name,
+            "fetched": len(chapters),
+            "baseline": result["baseline"],
+            "new": [_chapter_view(n) for n in new_items],
+            "latest": _chapter_view(self.repo.latest_chapter(s["id"])),
+        }
+
+    async def check_latest_chapters(self, series: str | None = None, announce: bool = True) -> dict[str, Any]:
+        if series is not None:
+            s = self._resolve(series)
+            return await self._check_one(s, announce)
+        results = []
+        for s in self.repo.list_series(include_inactive=False):
+            if not s.get("source_url"):
+                continue
+            results.append(await self._check_one(s, announce))
+        return {"checked": len(results), "results": results}
+
+    def start_background_checks(self) -> None:
+        if self._bg_task is not None and not self._bg_task.done():
+            return
+
+        async def loop() -> None:
+            interval = self.settings.check_interval_minutes * 60
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    res = await self.check_latest_chapters(None, announce=True)
+                    log.info("Background chapter check: %s series checked", res.get("checked"))
+                except Exception:
+                    log.exception("Background chapter check failed")
+
+        self._bg_task = asyncio.create_task(loop(), name="mangarecap-chapter-checks")

@@ -1,0 +1,30 @@
+name: keepalive
+
+# Optional backup pinger for the FadeHost free web address.
+# Set repository variable FADEHOST_HEALTH_URL = https://<name>.fadehost.app/health
+# (Settings -> Secrets and variables -> Actions -> Variables).
+# GitHub cron runs can be delayed a few minutes and scheduled workflows are
+# disabled after 60 days without repository activity; keep cron-job.org as primary.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping health endpoint
+        env:
+          HEALTH_URL: ${{ vars.FADEHOST_HEALTH_URL }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "FADEHOST_HEALTH_URL variable is not set; skipping."
+            exit 0
+          fi
+          curl -fsS --max-time 25 --retry 2 "$HEALTH_URL" || echo "ping failed (non-fatal)"

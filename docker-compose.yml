@@ -1,0 +1,16 @@
+services:
+  mangarecap-discord:
+    build: .
+    env_file: .env
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8000"
+      DB_PATH: /data/bot.db
+    volumes:
+      - botdata:/data
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+volumes:
+  botdata:

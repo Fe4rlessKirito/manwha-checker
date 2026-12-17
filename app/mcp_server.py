@@ -1,0 +1,272 @@
+"""Remote MCP server exposing the Discord bot to AI agents.
+
+Transport: Streamable HTTP at ``/mcp`` (stateless JSON-RPC), protected by a
+Bearer token (``MCP_TOKEN``). ``GET /health`` is unauthenticated for host probes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+
+from .config import Settings
+from .service import BotService
+
+log = logging.getLogger("mangarecap.mcp")
+
+INSTRUCTIONS = """\
+Discord bot for MangaRecap (manhwa/manga series channels). Register each series
+with create_series(); the bot creates a text channel for it, refreshes the
+hyperlinked 'Series Directory' channel, and keeps a pinned hub embed per series.
+
+Typical agent flow:
+  1. create_series(title="...", source_site="asura", source_url="https://asurascans.com/comics/...",
+                   description="...", cover_url="...", aliases=[...])
+  2. check_latest_chapters(series="...")   # first run records a silent baseline
+  3. add_youtube_link(series="...", video_url="https://youtu.be/...",
+                      title="...", chapters_covered="Chapters 1-10")
+  4. update_youtube_link(...) when titles/chapters change; remove_youtube_link(...) to delete.
+All bot messages are Discord embeds. Use list_series()/get_series() to discover ids.
+Every tool returns JSON-serializable data; errors raise and come back as MCP errors.
+"""
+
+
+class BearerAuthMiddleware:
+    """Pure ASGI bearer-token gate for the MCP endpoint."""
+
+    def __init__(self, app: Any, token: str, open_paths: tuple[str, ...] = ("/health",)):
+        self.app = app
+        self.token = token
+        self.open_paths = open_paths
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "http":
+            path = scope.get("path", "")
+            if path not in self.open_paths:
+                auth = Headers(scope=scope).get("authorization", "")
+                if auth != f"Bearer {self.token}":
+                    body = json.dumps({"error": "unauthorized"}).encode()
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 401,
+                            "headers": [
+                                (b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()),
+                            ],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": body})
+                    return
+        await self.app(scope, receive, send)
+
+
+def build_mcp(service: BotService, settings: Settings) -> MCPServer:
+    server = MCPServer(
+        name="mangarecap-discord",
+        instructions=INSTRUCTIONS,
+        description="Discord series-channel manager for MangaRecap (channels, embeds, YouTube links, chapter checks).",
+    )
+
+    @server.custom_route("/health", methods=["GET"])
+    async def health(_request: Any) -> JSONResponse:
+        return JSONResponse({"status": "ok", "bot_ready": service.status()["bot_ready"]})
+
+    # ------------------------------------------------------------------ series
+    @server.tool()
+    def list_series() -> list[dict[str, Any]]:
+        """List every registered series with its channel link, latest chapter, and YouTube links."""
+        return service.list_series()
+
+    @server.tool()
+    def get_series(series: str) -> dict[str, Any]:
+        """Get one series by id, title, or alias. Returns channel link, YouTube links, latest chapter."""
+        return service.get_series(series)
+
+    @server.tool()
+    async def create_series(
+        title: str,
+        slug: str | None = None,
+        description: str = "",
+        source_site: str | None = None,
+        source_url: str | None = None,
+        cover_url: str | None = None,
+        aliases: list[str] | None = None,
+        status: str = "active",
+    ) -> dict[str, Any]:
+        """Register a series. Creates its Discord channel (if missing), refreshes the directory and pinned hub.
+
+        source_site examples: "asura" (asurascans.com), "wordpress_mangastream" (generic theme),
+        or omit it and set source_url - the adapter is inferred from the domain.
+        """
+        return await service.create_series(
+            title=title,
+            slug=slug,
+            description=description,
+            source_site=source_site,
+            source_url=source_url,
+            cover_url=cover_url,
+            aliases=aliases,
+            status=status,
+        )
+
+    @server.tool()
+    async def update_series(
+        series: str,
+        title: str | None = None,
+        description: str | None = None,
+        source_site: str | None = None,
+        source_url: str | None = None,
+        cover_url: str | None = None,
+        aliases: list[str] | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """Update fields on an existing series and refresh its hub embed + directory."""
+        return await service.update_series(
+            series,
+            title=title,
+            description=description,
+            source_site=source_site,
+            source_url=source_url,
+            cover_url=cover_url,
+            aliases=aliases,
+            status=status,
+        )
+
+    @server.tool()
+    async def delete_series(series: str, delete_channel: bool = True) -> dict[str, Any]:
+        """Remove a series (and by default its Discord channel), then refresh the directory."""
+        return await service.delete_series(series, delete_channel=delete_channel)
+
+    # ----------------------------------------------------------------- youtube
+    @server.tool()
+    async def add_youtube_link(
+        series: str,
+        video_url: str,
+        title: str = "",
+        chapters_covered: str = "",
+        description: str = "",
+        published_at: str | None = None,
+        announce: bool = True,
+    ) -> dict[str, Any]:
+        """Attach a YouTube video to a series (with the chapters it covers).
+
+        Upserts by (series, video_url). Refreshes the hub and posts an embed alert in the
+        series channel when announce=True.
+        """
+        return await service.add_youtube_link(
+            series,
+            video_url,
+            title=title,
+            chapters_covered=chapters_covered,
+            description=description,
+            published_at=published_at,
+            announce=announce,
+        )
+
+    @server.tool()
+    async def update_youtube_link(
+        series: str,
+        video_url: str,
+        title: str | None = None,
+        chapters_covered: str | None = None,
+        description: str | None = None,
+        published_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Edit an existing YouTube link (match by video_url) and refresh the hub."""
+        return await service.update_youtube_link(
+            series,
+            video_url,
+            title=title,
+            chapters_covered=chapters_covered,
+            description=description,
+            published_at=published_at,
+        )
+
+    @server.tool()
+    async def remove_youtube_link(series: str, video_url: str) -> dict[str, Any]:
+        """Remove a YouTube link from a series and refresh the hub."""
+        return await service.remove_youtube_link(series, video_url)
+
+    @server.tool()
+    def list_youtube_links(series: str | None = None) -> list[dict[str, Any]]:
+        """List YouTube links (for one series if given, otherwise all)."""
+        return service.list_youtube_links(series)
+
+    # ---------------------------------------------------------------- chapters
+    @server.tool()
+    async def check_latest_chapters(series: str | None = None, announce: bool = True) -> dict[str, Any]:
+        """Fetch latest chapters from the source (Hakuneko-style adapters) and announce new ones.
+
+        With no series argument, checks every series that has a source_url.
+        The first check for a series records a silent baseline (nothing is announced);
+        later checks post an embed for newly seen chapters.
+        """
+        return await service.check_latest_chapters(series, announce=announce)
+
+    @server.tool()
+    def list_chapters(series: str, limit: int = 25) -> list[dict[str, Any]]:
+        """List the most recent chapters recorded for a series (newest first)."""
+        return service.list_chapters(series, limit=limit)
+
+    @server.tool()
+    def list_sources() -> list[dict[str, str]]:
+        """List available chapter-check source adapters (name + label)."""
+        return service.list_sources()
+
+    # ----------------------------------------------------------------- discord
+    @server.tool()
+    async def post_embed(
+        series: str,
+        title: str,
+        description: str = "",
+        url: str | None = None,
+        image_url: str | None = None,
+        fields: list[dict[str, Any]] | None = None,
+        color: str | None = None,
+    ) -> dict[str, Any]:
+        """Post a custom embed into a series channel.
+
+        fields: list of {"name": str, "value": str, "inline": bool}.
+        color: brand|info|success|warning|youtube (or hex string like "#913fe2").
+        """
+        return await service.post_embed(
+            series,
+            title,
+            description=description,
+            url=url,
+            image_url=image_url,
+            fields=fields or [],
+            color=color,
+        )
+
+    @server.tool()
+    async def sync_channels() -> dict[str, Any]:
+        """Reconcile Discord with the database: ensure the category, every series channel, hubs and directory."""
+        return await service.sync_channels()
+
+    @server.tool()
+    def get_status() -> dict[str, Any]:
+        """Bot/MCP status: series count, channel count, category/directory ids, check interval, sources."""
+        return service.status()
+
+    return server
+
+
+def build_http_app(server: MCPServer, settings: Settings) -> Any:
+    app = server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    app.add_middleware(BearerAuthMiddleware, token=settings.mcp_token)
+    return app

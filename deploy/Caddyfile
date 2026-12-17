@@ -1,0 +1,6 @@
+# Optional TLS reverse proxy for the MCP endpoint.
+# Replace bot.example.com with your domain (DNS A/AAAA -> server IP), then:
+#   sudo caddy run --config /etc/caddy/Caddyfile
+bot.example.com {
+    reverse_proxy 127.0.0.1:8000
+}

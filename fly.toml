@@ -1,0 +1,34 @@
+# Fly.io deployment for mangarecap-discord.
+# One-time:
+#   fly launch --no-deploy --copy-config
+#   fly volumes create botdata --size 1
+#   fly secrets set DISCORD_TOKEN=... DISCORD_GUILD_ID=... MCP_TOKEN=...
+#   fly deploy
+app = "mangarecap-discord"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  MCP_HOST = "0.0.0.0"
+  MCP_PORT = "8000"
+  DB_PATH = "/data/bot.db"
+
+[mounts]
+  source = "botdata"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[http_service.checks]]
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "10s"
+  method = "GET"
+  path = "/health"
