@@ -53,8 +53,10 @@ from here.
     5. Per video, in upload order (first added on top): `## [title](video_url)`, **Chapters covered:** …,
        then the thumbnail as a full-width gallery (YouTube thumbnail auto-derived; `thumbnail_url` overrides)
 - Hub and directory changes are **silent edits**. The only new bot messages are alerts:
-  **new-chapter alert** (plain embed) and **new-video alert** (embed; pings the optional
-  `ANNOUNCE_ROLE_ID` role if configured — never `@everyone`).
+  - **new-video alert** — posted in `#new-videos` and pings the opt-in **Video Pings** role; a silent copy also lands in the series channel. (If `#new-videos` is missing it falls back to the series channel with the ping.) Never `@everyone`.
+  - **new-chapter alert** — posted in the series channel and pings the opt-in **Chapter Pings** role when the server has it. Never `@everyone`.
+- Server layout around the bot: **START HERE** (`#welcome`, `#rules`, `#announcements`, `#pick-your-roles` — read-only), **RETOLD IN INK** (`#new-videos` read-only, `#series-suggestions`), **COMMUNITY** (`#general-chat`, `#theories`, `#recommendations`, `#fan-art-and-memes`), **SPOILERS** (`#spoiler-talk` — Spoilers role only), **MangaRecap** (bot-managed directory + series channels), **STAFF** (`#staff-chat`, `#content-plan`, `#pipeline-log`, `#mod-log` — staff only).
+- Roles: **Video Pings**, **Chapter Pings**, **Spoilers** are self-assigned by reacting on the message in `#pick-your-roles` (remove the reaction to drop it). **Admin**, **Moderator**, **Team** are staff roles.
 - State is kept by the hosted bot; you reach it only through the MCP tools.
 
 `series` arguments accept the series id (slug), title, or alias (case-insensitive, substring
