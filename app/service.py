@@ -456,16 +456,20 @@ class BotService:
         out: list[discord.Embed] = []
         src = s.get("source_url") or None
 
+        # nb: no `url` on the banner embed - Discord hides/merges embeds that share the same URL
+        # (it would swallow the info embed, which carries the source link).
         if banner_path is not None:
-            banner = discord.Embed(color=embeds.BRAND, url=src)
+            banner = discord.Embed(color=embeds.BRAND)
             banner.set_image(url="attachment://banner.png")
             out.append(banner)
         elif s.get("banner_url"):
-            banner = discord.Embed(color=embeds.BRAND, url=src)
+            banner = discord.Embed(color=embeds.BRAND)
             banner.set_image(url=s["banner_url"])
             out.append(banner)
 
         yt = self.repo.list_youtube(s["id"])
+        # hub shows videos in upload order: first added on top (_seq = insertion order tiebreaker)
+        yt = sorted(yt, key=lambda y: (y.get("added_at") or "", y.get("_seq") or 0))
         total = self.repo.count_chapters(s["id"])
         info = embeds.build(
             s["title"],
@@ -641,7 +645,7 @@ class BotService:
         banner_url: str | None = None,
         banner_panels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Set/clear the hub banner. Panel URLs are composed into one 1280x320 image; banner_url is used as-is."""
+        """Set/clear the hub banner. Panel URLs are composed into one 1280x512 image; banner_url is used as-is."""
         s = self._resolve(series)
         if banner_url is None and banner_panels is None:
             fields: dict[str, Any] = {"banner_url": "", "banner_panels": []}

@@ -315,11 +315,13 @@ class Repo:
         with self._lock:
             if series_id is None:
                 rows = self._conn.execute(
-                    "SELECT * FROM youtube_links ORDER BY COALESCE(published_at, added_at) DESC, added_at DESC"
+                    "SELECT rowid AS _seq, * FROM youtube_links "
+                    "ORDER BY COALESCE(published_at, added_at) DESC, added_at DESC, rowid DESC"
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM youtube_links WHERE series_id=? ORDER BY COALESCE(published_at, added_at) DESC, added_at DESC",
+                    "SELECT rowid AS _seq, * FROM youtube_links WHERE series_id=? "
+                    "ORDER BY COALESCE(published_at, added_at) DESC, added_at DESC, rowid DESC",
                     (series_id,),
                 ).fetchall()
         return [dict(r) for r in rows]

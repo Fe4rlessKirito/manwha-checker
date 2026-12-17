@@ -143,7 +143,7 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         Hub layout: banner image -> title -> Total chapters -> Covered chapters -> one embed per video
         (title link, thumbnail, chapters covered).
         banner_url: one image URL used as the hub banner (e.g. made by the agent with image generation).
-        banner_panels: 2-6 panel image URLs; the bot composes them into a 1280x320 banner automatically.
+        banner_panels: 2-6 panel image URLs; the bot composes them into a 1280x512 banner automatically.
         source_site examples: "asura" (asurascans.com), "wordpress_mangastream" (generic theme),
         or omit it and set source_url - the adapter is inferred from the domain.
         """
@@ -202,7 +202,7 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         """Set the series hub banner and repost the hub.
 
         Use banner_url for a finished banner image (e.g. an image the agent generated), or banner_panels
-        with 2-6 panel/crop image URLs and the bot composes a 1280x320 banner from them.
+        with 2-6 panel/crop image URLs and the bot composes a 1280x512 banner from them.
         Call with neither argument to clear the banner.
         """
         return await service.set_banner(series, banner_url=banner_url, banner_panels=banner_panels)

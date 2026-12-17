@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 log = logging.getLogger("mangarecap.banner")
 
 BANNER_W = 1280
-BANNER_H = 320
+BANNER_H = 512
 MAX_PANELS = 6
 PAD_COLOR = (19, 17, 26)
 
@@ -38,7 +38,7 @@ async def compose_banner(
         raise ValueError("banner_panels needs at least one http(s) image URL")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha1("\n".join(urls).encode()).hexdigest()[:12]
+    digest = hashlib.sha1(f"{width}x{height}\n".encode() + "\n".join(urls).encode()).hexdigest()[:12]
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in name).strip("-") or "series"
     out = out_dir / f"{safe}-{digest}.png"
     if out.exists():

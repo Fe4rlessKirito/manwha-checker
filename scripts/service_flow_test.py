@@ -242,7 +242,11 @@ async def main() -> None:
         assert yt["created"] is True
         assert ch.sent[-1].embed.to_dict()["color"] == 0xFF0033
         assert "Chapters 1–41" in str(ch.sent[-1].embed.to_dict())
-        banner, info, videos = hub_parts(ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))])
+        hub_msg_obj = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))]
+        banner, info, videos = hub_parts(hub_msg_obj)
+        assert banner and "url" not in banner, "banner embed must not share the info embed's url"
+        assert info["url"] == SERIES_URL
+        assert len(hub_msg_obj.embeds) == 3, "banner + info + one video card"
         covered = info["fields"][1]["value"]
         assert "41" in covered and "1–41" in covered, covered
         assert len(videos) == 1
@@ -251,6 +255,14 @@ async def main() -> None:
         assert v["url"] == "https://youtu.be/abc123XYZ"
         assert v["thumbnail"]["url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
         assert v["fields"][0]["name"] == "Chapters covered" and v["fields"][0]["value"] == "Chapters 1–41"
+
+        # 3a. a second, earlier-added video stays above the later one (upload order)
+        await service.add_youtube_link(
+            "Regressor", "https://youtu.be/zzz000ZZZ", title="Ep 0", chapters_covered="Chapters 1–5", announce=False
+        )
+        _, _, videos2 = hub_parts(ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))])
+        assert [x["url"] for x in videos2] == ["https://youtu.be/abc123XYZ", "https://youtu.be/zzz000ZZZ"], [x["url"] for x in videos2]
+        await service.remove_youtube_link("Regressor", "https://youtu.be/zzz000ZZZ")
         directory_msg = directory.messages[int(repo.get_config("directory_message_id"))]
         assert "youtu.be/abc123XYZ" in directory_msg.embed.to_dict()["description"]
         print("youtube add + hub (banner/title/covered/video card) + directory refresh: OK")
