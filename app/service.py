@@ -191,6 +191,23 @@ class BotService:
                 msg = await channel.fetch_message(int(mid))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
                 msg = None
+        if msg is None:
+            # Adopt an existing pinned bot embed with the same title (fresh DB, redeploy, second instance).
+            try:
+                pins = await channel.pins()
+            except Exception:
+                pins = []
+            bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+            for pin in pins:
+                if (
+                    bot_id is not None
+                    and pin.author.id == bot_id
+                    and pin.embeds
+                    and pin.embeds[0].title == embed.title
+                ):
+                    msg = pin
+                    self.repo.set_config(config_key, str(pin.id))
+                    break
         if msg is not None:
             try:
                 return await msg.edit(embed=embed)
