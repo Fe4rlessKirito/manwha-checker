@@ -127,61 +127,160 @@ class BotService:
         }
 
     # ----------------------------------------------------------- discord bits
+    def _readonly_overwrites(self, guild: discord.Guild) -> dict[Any, discord.PermissionOverwrite]:
+        """@everyone can read the channel but not type; they can chat in the threads. Bot + optional role can post."""
+        overwrites: dict[Any, discord.PermissionOverwrite] = {
+            guild.default_role: discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=False,
+                create_public_threads=False,
+                send_messages_in_threads=True,
+                add_reactions=True,
+            )
+        }
+        me = guild.me
+        if me is not None:
+            overwrites[me] = discord.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                embed_links=True,
+                attach_files=True,
+                read_message_history=True,
+                manage_messages=True,
+                manage_threads=True,
+                create_public_threads=True,
+                send_messages_in_threads=True,
+                manage_channels=True,
+            )
+        if self.settings.access_role_id:
+            role = guild.get_role(int(self.settings.access_role_id))
+            if role is not None:
+                overwrites[role] = discord.PermissionOverwrite(
+                    view_channel=True,
+                    send_messages=True,
+                    embed_links=True,
+                    attach_files=True,
+                    read_message_history=True,
+                    create_public_threads=True,
+                    send_messages_in_threads=True,
+                    add_reactions=True,
+                )
+        return overwrites
+
+    async def _apply_readonly(self, channel: Any) -> None:
+        if not self.settings.read_only_channels:
+            return
+        guild = self._guild()
+        try:
+            await channel.edit(
+                overwrites=self._readonly_overwrites(guild),
+                reason="MangaRecap read-only announcements channel",
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Could not set read-only overwrites on #%s", getattr(channel, "name", channel))
+
     async def _ensure_category(self) -> discord.CategoryChannel:
         guild = self._guild()
         cid = self.repo.get_config("category_id")
-        if cid:
-            cat = guild.get_channel(int(cid))
-            if isinstance(cat, discord.CategoryChannel):
-                return cat
-        cat = discord.utils.get(guild.categories, name=self.settings.category_name)
+        cat = guild.get_channel(int(cid)) if cid else None
+        if not isinstance(cat, discord.CategoryChannel):
+            cat = discord.utils.get(guild.categories, name=self.settings.category_name)
         if cat is None:
-            cat = await guild.create_category(self.settings.category_name, reason="MangaRecap bot category")
+            cat = await guild.create_category(
+                self.settings.category_name,
+                overwrites=self._readonly_overwrites(guild) if self.settings.read_only_channels else None,
+                reason="MangaRecap bot category",
+            )
             log.info("Created category %r (%s)", cat.name, cat.id)
         self.repo.set_config("category_id", str(cat.id))
+        await self._apply_readonly(cat)
         return cat
 
     async def _ensure_series_channel(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
         guild = self._guild()
         existing = s.get("channel_id")
-        if existing:
-            ch = guild.get_channel(int(existing))
-            if isinstance(ch, discord.TextChannel):
-                return ch
-        name = slugify(s["id"])
-        ch = discord.utils.get(guild.text_channels, name=name)
-        if ch is None:
-            topic = embeds.clip(f"{s['title']} — chapters, YouTube links, and updates", 1024)
-            ch = await guild.create_text_channel(
-                name=name,
-                category=category,
-                topic=topic,
-                reason="MangaRecap bot series channel",
-            )
-            log.info("Created series channel #%s (%s) for %s", ch.name, ch.id, s["id"])
-        self.repo.update_series(s["id"], channel_id=ch.id)
+        ch = guild.get_channel(int(existing)) if existing else None
+        if not isinstance(ch, discord.TextChannel):
+            name = slugify(s["id"])
+            ch = discord.utils.get(guild.text_channels, name=name)
+            if ch is None:
+                topic = embeds.clip(f"{s['title']} — chapters, YouTube links, and updates", 1024)
+                ch = await guild.create_text_channel(
+                    name=name,
+                    category=category,
+                    topic=topic,
+                    reason="MangaRecap bot series channel",
+                )
+                log.info("Created series channel #%s (%s) for %s", ch.name, ch.id, s["id"])
+            self.repo.update_series(s["id"], channel_id=ch.id)
         s["channel_id"] = ch.id
+        await self._apply_readonly(ch)
         return ch
 
     async def _ensure_directory_channel(self, category: discord.CategoryChannel) -> discord.TextChannel:
         guild = self._guild()
         did = self.repo.get_config("directory_channel_id")
-        if did:
-            ch = guild.get_channel(int(did))
-            if isinstance(ch, discord.TextChannel):
-                return ch
-        name = slugify(self.settings.directory_channel_name)
-        ch = discord.utils.get(guild.text_channels, name=name)
-        if ch is None:
-            ch = await guild.create_text_channel(
-                name=name,
-                category=category,
-                topic="Hyperlinked directory of every series",
-                reason="MangaRecap bot directory channel",
-            )
-            log.info("Created directory channel #%s (%s)", ch.name, ch.id)
-        self.repo.set_config("directory_channel_id", str(ch.id))
+        ch = guild.get_channel(int(did)) if did else None
+        if not isinstance(ch, discord.TextChannel):
+            name = slugify(self.settings.directory_channel_name)
+            ch = discord.utils.get(guild.text_channels, name=name)
+            if ch is None:
+                ch = await guild.create_text_channel(
+                    name=name,
+                    category=category,
+                    topic="Hyperlinked directory of every series",
+                    reason="MangaRecap bot directory channel",
+                )
+                log.info("Created directory channel #%s (%s)", ch.name, ch.id)
+            self.repo.set_config("directory_channel_id", str(ch.id))
+        await self._apply_readonly(ch)
         return ch
+
+    async def _ensure_chat_thread(self, s: dict[str, Any], channel: discord.TextChannel) -> discord.Thread | None:
+        """One public chat thread per series channel; people can talk there (the channel itself is read-only)."""
+        try:
+            guild = self._guild()
+            key = f"chat_thread_id:{s['id']}"
+            tid = self.repo.get_config(key)
+            thread: Any = None
+            if tid:
+                try:
+                    thread = guild.get_thread(int(tid)) or await guild.fetch_channel(int(tid))
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+                    thread = None
+            if thread is None:
+                thread = next((t for t in channel.threads if t.name == "chat"), None)
+            if thread is None:
+                thread = await channel.create_thread(
+                    name="chat",
+                    type=discord.ChannelType.public_thread,
+                    auto_archive_duration=10080,
+                    reason="MangaRecap series chat thread",
+                )
+                self.repo.set_config(key, str(thread.id))
+                log.info("Created chat thread for %s (%s)", s["id"], thread.id)
+                try:
+                    await thread.send(
+                        embed=embeds.build(
+                            f"{s['title']} — chat",
+                            f"Talk about **{s['title']}** here. The channel above is announcements only; this thread is for discussion.",
+                            color=embeds.INFO,
+                            footer="MangaRecap · series chat",
+                        )
+                    )
+                except discord.HTTPException:
+                    pass
+            else:
+                self.repo.set_config(key, str(thread.id))
+                if getattr(thread, "archived", False):
+                    try:
+                        await thread.edit(archived=False, reason="MangaRecap series chat kept open")
+                    except discord.HTTPException:
+                        pass
+            return thread
+        except Exception:
+            log.exception("Could not ensure chat thread for %s", s.get("id"))
+            return None
 
     async def _upsert_message(
         self,
@@ -313,6 +412,7 @@ class BotService:
 
     async def _refresh_hub_locked(self, s: dict[str, Any], category: discord.CategoryChannel) -> discord.TextChannel:
         ch = await self._ensure_series_channel(s, category)
+        await self._ensure_chat_thread(s, ch)
         await self._upsert_message(ch, f"hub_message_id:{s['id']}", self._hub_embed(s), " · hub · ")
         return ch
 

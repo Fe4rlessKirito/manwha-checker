@@ -48,12 +48,36 @@ class FakeMessage:
         return self
 
 
+class FakeThread:
+    def __init__(self, name):
+        self.id = next(_ids)
+        self.name = name
+        self.archived = False
+        self.sent = []
+
+    async def send(self, embed=None, **kwargs):
+        msg = FakeMessage(embed)
+        self.sent.append(msg)
+        return msg
+
+    async def edit(self, **kwargs):
+        if "archived" in kwargs:
+            self.archived = kwargs["archived"]
+        return self
+
+
 class FakeChannel:
     def __init__(self, name, channel_id):
         self.name = name
         self.id = channel_id
         self.sent = []
         self.messages = {}
+        self.threads = []
+
+    async def create_thread(self, name, type=None, auto_archive_duration=None, reason=None):
+        th = FakeThread(name)
+        self.threads.append(th)
+        return th
 
     async def send(self, embed=None, **kwargs):
         msg = FakeMessage(embed)
@@ -85,6 +109,12 @@ class FakeGuild:
     def __init__(self, guild_id):
         self.id = guild_id
 
+    def get_thread(self, tid):
+        return None
+
+    async def fetch_channel(self, cid):
+        raise ValueError("fake not found")
+
 
 async def main() -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -111,7 +141,7 @@ async def main() -> None:
         series_channels: dict[str, FakeChannel] = {}
         directory = FakeChannel("series-directory", 500)
 
-        async def fake_guild():
+        def fake_guild():
             return FakeGuild(settings.guild_id)
 
         async def fake_category():
@@ -155,7 +185,10 @@ async def main() -> None:
         hub = ch.sent[0].embed.to_dict()
         assert hub["title"] == "A Regressor's Tale of Cultivation"
         assert any(f["name"] == "Source" for f in hub["fields"])
-        print("directory + hub embeds: OK")
+        assert len(ch.threads) == 1 and ch.threads[0].name == "chat"
+        assert repo.get_config(f"chat_thread_id:{view['id']}") == str(ch.threads[0].id)
+        assert len(ch.threads[0].sent) == 1 and "chat" in (ch.threads[0].sent[0].embed.to_dict().get("title") or "").lower()
+        print("directory + hub embeds + chat thread: OK")
 
         # 2. live chapter check -> baseline, no alert spam
         res = await service.check_latest_chapters("Regressor")

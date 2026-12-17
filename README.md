@@ -2,8 +2,8 @@
 
 Discord bot + remote MCP server for MangaRecap.
 
-- **One text channel per manhwa/manga**, auto-created and kept in sync.
-- **Series Directory channel** with a hyperlink to every series channel (plus source + latest YouTube link).
+- **One text channel per manhwa/manga**, auto-created and kept in sync, **read-only for @everyone** (the bot posts embeds) with a public **`chat` thread** for people to discuss the series.
+- **Series Directory channel** (also read-only) with a hyperlink to every series channel (plus source + latest YouTube link).
 - **Pinned hub embed** in each series channel: description, cover, source link, latest chapter, all YouTube links with the chapters they cover.
 - **YouTube link tracking**: agents add/edit/remove videos and the chapters covered; the bot updates the hub + directory and posts an embed alert.
 - **Latest-chapter checks** using Hakuneko-style source adapters ported to Python (Asura Scans first; generic WordPress Mangastream theme too). New chapters are announced as embeds; the first check records a silent baseline.
@@ -175,7 +175,7 @@ Use the matching Hakuneko connector in `third_party/hakuneko/src/web/mjs/connect
 
 ## 4. How the Discord side is laid out
 
-For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). Inside it:
+For each series the bot creates a text channel under the **MangaRecap** category (named after the series slug, e.g. `#a-regressors-tale-of-cultivation`). The category, directory and series channels are **read-only for @everyone** (`READ_ONLY_CHANNELS=1`, default): everyone can view them but only the bot — plus any role id in `ACCESS_ROLE_ID` — can post. Each series channel gets one public thread named **`chat`** (kept unarchived on sync) where everyone who can view the channel can talk about the series. Inside the channel:
 
 - **Pinned hub embed** (edited in place): title, description, cover thumbnail, **Source**, **Latest chapter**, **YouTube** (all videos as hyperlinks with chapters covered).
 - **Chapter alert embeds** when new chapters are found.

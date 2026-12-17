@@ -39,6 +39,8 @@ class Settings:
     log_level: str
     auto_sync_on_start: bool
     mcp_token_generated: bool = False
+    read_only_channels: bool = True
+    access_role_id: int | None = None
 
 
 def load_settings() -> Settings:
@@ -77,6 +79,8 @@ def load_settings() -> Settings:
         log_level=(os.getenv("LOG_LEVEL") or "INFO").strip().upper(),
         auto_sync_on_start=(os.getenv("AUTO_SYNC_ON_START") or "1").strip() not in {"0", "false", "False", "no"},
         mcp_token_generated=generated,
+        read_only_channels=(os.getenv("READ_ONLY_CHANNELS") or "1").strip() not in {"0", "false", "False", "no"},
+        access_role_id=_int("ACCESS_ROLE_ID", 0) or None,
     )
     if generated:
         log.warning("MCP_TOKEN was not set; generated an ephemeral token for this run: %s", mcp_token)
