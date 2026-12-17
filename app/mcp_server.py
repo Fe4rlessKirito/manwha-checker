@@ -6,11 +6,14 @@ Bearer token (``MCP_TOKEN``). ``GET /health`` is unauthenticated for host probes
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+from functools import wraps
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
@@ -19,6 +22,33 @@ from .config import Settings
 from .service import BotService
 
 log = logging.getLogger("mangarecap.mcp")
+
+
+def _tool_errors(fn: Any) -> Any:
+    """Surface the real error message to the agent (mcp hides non-ToolError tracebacks)."""
+    if inspect.iscoroutinefunction(fn):
+
+        @wraps(fn)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except ToolError:
+                raise
+            except Exception as exc:
+                raise ToolError(str(exc)) from exc
+
+        return async_wrapper
+
+    @wraps(fn)
+    def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise ToolError(str(exc)) from exc
+
+    return sync_wrapper
 
 INSTRUCTIONS = """\
 Discord bot for MangaRecap (manhwa/manga series channels). Register each series
@@ -83,16 +113,19 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
 
     # ------------------------------------------------------------------ series
     @server.tool()
+    @_tool_errors
     def list_series() -> list[dict[str, Any]]:
         """List every registered series with its channel link, latest chapter, and YouTube links."""
         return service.list_series()
 
     @server.tool()
+    @_tool_errors
     def get_series(series: str) -> dict[str, Any]:
         """Get one series by id, title, or alias. Returns channel link, YouTube links, latest chapter."""
         return service.get_series(series)
 
     @server.tool()
+    @_tool_errors
     async def create_series(
         title: str,
         slug: str | None = None,
@@ -120,6 +153,7 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         )
 
     @server.tool()
+    @_tool_errors
     async def update_series(
         series: str,
         title: str | None = None,
@@ -143,12 +177,14 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         )
 
     @server.tool()
+    @_tool_errors
     async def delete_series(series: str, delete_channel: bool = True) -> dict[str, Any]:
         """Remove a series (and by default its Discord channel), then refresh the directory."""
         return await service.delete_series(series, delete_channel=delete_channel)
 
     # ----------------------------------------------------------------- youtube
     @server.tool()
+    @_tool_errors
     async def add_youtube_link(
         series: str,
         video_url: str,
@@ -174,6 +210,7 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         )
 
     @server.tool()
+    @_tool_errors
     async def update_youtube_link(
         series: str,
         video_url: str,
@@ -193,17 +230,20 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         )
 
     @server.tool()
+    @_tool_errors
     async def remove_youtube_link(series: str, video_url: str) -> dict[str, Any]:
         """Remove a YouTube link from a series and refresh the hub."""
         return await service.remove_youtube_link(series, video_url)
 
     @server.tool()
+    @_tool_errors
     def list_youtube_links(series: str | None = None) -> list[dict[str, Any]]:
         """List YouTube links (for one series if given, otherwise all)."""
         return service.list_youtube_links(series)
 
     # ---------------------------------------------------------------- chapters
     @server.tool()
+    @_tool_errors
     async def check_latest_chapters(series: str | None = None, announce: bool = True) -> dict[str, Any]:
         """Fetch latest chapters from the source (Hakuneko-style adapters) and announce new ones.
 
@@ -214,17 +254,20 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         return await service.check_latest_chapters(series, announce=announce)
 
     @server.tool()
+    @_tool_errors
     def list_chapters(series: str, limit: int = 25) -> list[dict[str, Any]]:
         """List the most recent chapters recorded for a series (newest first)."""
         return service.list_chapters(series, limit=limit)
 
     @server.tool()
+    @_tool_errors
     def list_sources() -> list[dict[str, str]]:
         """List available chapter-check source adapters (name + label)."""
         return service.list_sources()
 
     # ----------------------------------------------------------------- discord
     @server.tool()
+    @_tool_errors
     async def post_embed(
         series: str,
         title: str,
@@ -250,11 +293,13 @@ def build_mcp(service: BotService, settings: Settings) -> MCPServer:
         )
 
     @server.tool()
+    @_tool_errors
     async def sync_channels() -> dict[str, Any]:
         """Reconcile Discord with the database: ensure the category, every series channel, hubs and directory."""
         return await service.sync_channels()
 
     @server.tool()
+    @_tool_errors
     def get_status() -> dict[str, Any]:
         """Bot/MCP status: series count, channel count, category/directory ids, check interval, sources."""
         return service.status()
