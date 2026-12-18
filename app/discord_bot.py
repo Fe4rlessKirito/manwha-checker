@@ -41,16 +41,13 @@ class MangaBot(discord.Client):
         nb: CommandTree.sync(guild=...) only sends commands registered *with guild==guild*, so a tree of
         global commands would sync an empty list and wipe the guild commands. Push the full payload instead.
         """
-        guild = self.get_guild(self.settings.guild_id)
-        if guild is None:
-            return
         payload = [cmd.to_dict(self.tree) for cmd in self.tree.get_commands()]
         try:
-            synced = await self.http.bulk_upsert_guild_commands(self.application_id, guild.id, payload=payload)
+            synced = await self.http.bulk_upsert_guild_commands(self.application_id, self.settings.guild_id, payload=payload)
             self._guild_commands_synced = True
             log.info(
                 "Slash commands synced to guild %s (%s)",
-                guild.id,
+                self.settings.guild_id,
                 ", ".join("/" + c.get("name", "?") for c in synced),
             )
         except Exception:
