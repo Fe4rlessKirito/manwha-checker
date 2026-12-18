@@ -35,17 +35,31 @@ class MangaBot(discord.Client):
         self.tree.on_error = self._on_tree_error  # type: ignore[assignment]
         self._register_commands()
 
+    async def _sync_guild_commands(self) -> None:
+        """Register the tree's global commands as guild commands (instant, no 1h global propagation).
+
+        nb: CommandTree.sync(guild=...) only sends commands registered *with guild==guild*, so a tree of
+        global commands would sync an empty list and wipe the guild commands. Push the full payload instead.
+        """
+        guild = self.get_guild(self.settings.guild_id)
+        if guild is None:
+            return
+        payload = [cmd.to_dict(self.tree) for cmd in self.tree.get_commands()]
+        try:
+            synced = await self.http.bulk_upsert_guild_commands(self.application_id, guild.id, payload=payload)
+            self._guild_commands_synced = True
+            log.info(
+                "Slash commands synced to guild %s (%s)",
+                guild.id,
+                ", ".join("/" + c.get("name", "?") for c in synced),
+            )
+        except Exception:
+            log.exception("Slash command sync failed")
+
     async def on_ready(self) -> None:
         log.info("Logged in as %s (id=%s); guilds=%d", self.user, getattr(self.user, "id", "?"), len(self.guilds))
         if not self._guild_commands_synced:
-            guild = self.get_guild(self.settings.guild_id)
-            try:
-                if guild is not None:
-                    await self.tree.sync(guild=guild)
-                    self._guild_commands_synced = True
-                    log.info("Slash commands synced to guild %s", guild.id)
-            except Exception:
-                log.exception("Slash command sync failed")
+            await self._sync_guild_commands()
         if self.settings.auto_sync_on_start:
             try:
                 result = await self.service.sync_channels()
@@ -211,7 +225,7 @@ class MangaBot(discord.Client):
             app_commands.Choice(name="Manhwa", value="Manhwa"),
             app_commands.Choice(name="Manga", value="Manga"),
             app_commands.Choice(name="Manhua", value="Manhua"),
-            app_commands.Choice(name="Not sure", value=""),
+            app_commands.Choice(name="Not sure", value="unsure"),
         ]
 
         @tree.command(name="suggest", description="Suggest a series for a future recap — it gets added to the list for voting")
