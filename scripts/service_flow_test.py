@@ -117,8 +117,11 @@ class FakeChannel:
 
 
 class FakeGuild:
-    def __init__(self, guild_id):
+    def __init__(self, guild_id, channels=None):
         self.id = guild_id
+        self.text_channels = list(channels or [])
+        self.channels = self.text_channels
+        self.roles = []
 
     def get_thread(self, tid):
         return None
@@ -388,6 +391,15 @@ async def main() -> None:
         assert st["series_count"] == 1 and st["bot_ready"] is False
         print("sync + status: OK")
 
+        # 8. with a #new-videos feed present, the alert goes there only (hub already lists the video)
+        feed = FakeChannel("new-videos", 9009)
+        service._guild = lambda: FakeGuild(settings.guild_id, [feed])  # type: ignore
+        await service.add_youtube_link(
+            "Regressor", "https://youtu.be/feedtestXYZ", title="Feed Test", chapters_covered="Chapters 42", announce=True
+        )
+        assert any(e.to_dict().get("title") == "Feed Test" for m in feed.sent for e in m.embeds), "alert must land in #new-videos"
+        assert not any(e.to_dict().get("title") == "Feed Test" for m in ch.sent for e in m.embeds), "series channel must stay alert-free"
+        print("alert routes to #new-videos only: OK")
         # 8. validation errors
         try:
             await service.create_series("A Regressor's Tale of Cultivation")

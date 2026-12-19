@@ -813,9 +813,11 @@ class BotService:
                     ping_role = discord.Object(id=self.settings.announce_role_id)  # type: ignore[assignment]
                 ping_kwargs = self._ping_kwargs(ping_role)
                 feed = self._text_channel_by_name("new-videos")
+                # the hub already lists every video in the series channel, so the alert only
+                # goes to #new-videos (the feed with the ping). Fallback to the series channel
+                # only if #new-videos is missing, so the notify path never disappears.
                 if feed is not None:
                     await feed.send(embed=embed, **ping_kwargs)
-                    await ch.send(embed=embed)
                 else:
                     await ch.send(embed=embed, **ping_kwargs)
         return {"created": created, "link": _yt_view(link), "series_id": s["id"]}
