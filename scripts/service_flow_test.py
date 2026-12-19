@@ -268,6 +268,7 @@ async def main() -> None:
         assert yt["created"] is True
         assert ch.sent[-1].embed.to_dict()["color"] == 0xFF0033
         assert "Chapters 1–41" in str(ch.sent[-1].embed.to_dict())
+        assert ch.sent[-1].embed.to_dict()["image"]["url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
         hub_msg_obj = ch.messages[int(repo.get_config(f"hub_message_id:{view['id']}"))]
         texts, media = view_parts(hub_msg_obj.view)
         assert media == ["https://example.com/banner.png", "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"], media

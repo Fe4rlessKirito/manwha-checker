@@ -803,6 +803,9 @@ class BotService:
                     fields=fields,
                     footer="MangaRecap · YouTube",
                 )
+                thumb = (link.get("thumbnail_url") if link else "") or youtube_thumbnail(video_url)
+                if thumb:
+                    embed.set_image(url=thumb)
                 # new-video alert: Posted in #new-videos (pings the opt-in "Video Pings" role)
                 # when that channel exists; the series channel gets a silent copy.
                 ping_role = self._role_by_name("Video Pings")
