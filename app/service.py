@@ -797,7 +797,7 @@ class BotService:
                     fields.append(embeds.field("About", description))
                 embed = embeds.build(
                     title or f"New YouTube upload — {s['title']}",
-                    f"A new video for **{s['title']}** is live. [Watch on YouTube]({video_url})",
+                    f"A new video for **{s['title']}** is live.",
                     url=video_url,
                     color=embeds.YOUTUBE,
                     fields=fields,
